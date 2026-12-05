@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "backend/crates/janus-core",
+    "backend/crates/janus-solana",
     "backend/crates/janus-auditor",
     "backend/crates/janus-venues",
     "backend/crates/janus-api",
@@ -13,12 +14,18 @@ license = "MIT"
 version = "0.1.0"
 
 [workspace.dependencies]
+argon2 = "0.5"
 async-trait = "0.1"
 axum = "0.7"
+base64 = "0.22"
+borsh = { version = "1.5", features = ["derive"] }
 bs58 = "0.5"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
 dotenvy = "0.15"
-ed25519-dalek = "2.1"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 hkdf = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -29,3 +36,5 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+zeroize = { version = "1.8", features = ["derive"] }

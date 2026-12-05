@@ -8,6 +8,14 @@ export default defineNuxtConfig({
     strict: true,
     typeCheck: false,
   },
+  vite: {
+    optimizeDeps: {
+      exclude: ['@lightprotocol/hasher.rs'],
+    },
+    worker: {
+      format: 'es',
+    },
+  },
   runtimeConfig: {
     public: {
       apiBase: process.env.NUXT_PUBLIC_API_BASE || 'http://127.0.0.1:8080',

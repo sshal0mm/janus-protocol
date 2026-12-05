@@ -18,3 +18,5 @@ frontend/public/circuits/
 # OS / Misc
 .DS_Store
 cache/
+
+.superpowers/
