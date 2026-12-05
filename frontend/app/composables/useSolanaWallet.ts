@@ -56,7 +56,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 /**
  * Signs a base64-encoded Solana VersionedTransaction or Legacy Transaction with the active
- * ephemeral Ghost_N keypair. Supports `partialOnly` for World co-signed Lander submissions.
+ * ephemeral Janus Vault keypair. Supports `partialOnly` for World co-signed Lander submissions.
  */
 export function signBase64TxWithKeypair(
   base64Tx: string,
@@ -64,19 +64,25 @@ export function signBase64TxWithKeypair(
   partialOnly: boolean,
 ): string {
   const raw = base64ToBytes(base64Tx);
+  let vtx: VersionedTransaction | null = null;
   try {
-    const vtx = VersionedTransaction.deserialize(raw);
+    vtx = VersionedTransaction.deserialize(raw);
+  } catch {
+    vtx = null;
+  }
+
+  if (vtx) {
     vtx.sign([signer]);
     return bytesToBase64(vtx.serialize());
-  } catch {
-    const legacy = Transaction.from(raw);
-    if (partialOnly) {
-      legacy.partialSign(signer);
-    } else {
-      legacy.sign(signer);
-    }
-    return bytesToBase64(legacy.serialize({ requireAllSignatures: !partialOnly }));
   }
+
+  const legacy = Transaction.from(raw);
+  if (partialOnly) {
+    legacy.partialSign(signer);
+  } else {
+    legacy.sign(signer);
+  }
+  return bytesToBase64(legacy.serialize({ requireAllSignatures: !partialOnly }));
 }
 
 export function useSolanaWallet() {

@@ -4,15 +4,18 @@ export default defineNuxtConfig({
   telemetry: false,
   ssr: false,
   srcDir: 'app/',
+  dir: {
+    public: '../public',
+  },
   css: ['~/assets/css/theme.css'],
   app: {
     head: {
-      title: 'Janus | Wallet-Unlinkable Solana Terminal',
+      title: 'Janus | Private Solana Perps & Predictions',
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
         {
           name: 'description',
-          content: 'Wallet-unlinkable incognito perpetuals and prediction markets terminal on Solana mainnet.',
+          content: 'Wallet-unlinkable perpetuals and prediction markets terminal on Solana mainnet.',
         },
       ],
       link: [
@@ -20,7 +23,7 @@ export default defineNuxtConfig({
         { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
         {
           rel: 'stylesheet',
-          href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap',
+          href: 'https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&family=Geist:wght@400;500;600;700&display=swap',
         },
       ],
     },

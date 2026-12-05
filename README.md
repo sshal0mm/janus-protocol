@@ -1,6 +1,6 @@
 # Janus
 
-**Wallet-unlinkable incognito trading terminal for Solana perpetuals and prediction markets.**
+**Wallet-unlinkable trading terminal for Solana perpetuals and prediction markets.**
 
 Trade **Jupiter Perps** and **Jupiter Prediction** (+ plug-and-play **World**) at full Solana mainnet speed in legacy SPL USDC without exposing your primary wallet or strategy history on-chain.
 
@@ -12,14 +12,14 @@ Amount-hiding hacks (`Token-2022` Confidential Transfers, MPC delays) cannot mar
 
 ```mermaid
 flowchart LR
-    W["Browser Wallet + 2FA Session PIN"] -->|"1. PBKDF2 + HKDF (Zero Backend Secrets)"| G["Recoverable Ephemeral Ghost_N"]
-    W -->|"2. WebWorker Groth16 (2.77s) -> Privacy Cash"| P["Privacy Cash SOL (917k) & USDC (109k) Pools"]
-    P -->|"3. Relayed Fixed Bucket + 0.05 SOL Gas"| G
-    G -->|"4a. Oracle-Guarded Perps"| JP["Jupiter Perps (JLP Pool)"]
-    G -->|"4b. Micro-USD Aggregator ($5 min)"| JPR["Jupiter Prediction"]
-    G -->|"4c. Partial-Sign + Lander"| WD["World (when WORLD_API_KEY set)"]
-    RB["Rust Backend (axum + WS + SQLite)"] -->|"6-Vector Forensic BFS + OFAC Screen + Attested Viewing Keys"| G
-    JG["Pinocchio janus-guard (7.08 KB SBF)"] -.->|"283 CU Sysvar Exit Guard + 3,071 CU Receipt PDA"| G
+    W["Browser Wallet + 2FA Session PIN"] -->|"1. PBKDF2 + HKDF (Zero Backend Secrets)"| V["Recoverable Ephemeral Janus Vault"]
+    W -->|"2. WebWorker Groth16 (2,474 ms) -> Privacy Cash"| P["Privacy Cash SOL (917k) & USDC (109k) Pools"]
+    P -->|"3. Relayed Fixed Bucket + 0.05 SOL Gas"| V
+    V -->|"4a. Oracle-Guarded Perps"| JP["Jupiter Perps (JLP Pool)"]
+    V -->|"4b. Micro-USD Aggregator ($5 min)"| JPR["Jupiter Prediction"]
+    V -->|"4c. Partial-Sign + Lander"| WD["World (when WORLD_API_KEY set)"]
+    RB["Rust Backend (axum + WS + SQLite)"] -->|"6-Vector Forensic BFS + OFAC Screen + Attested Viewing Keys"| V
+    JG["Pinocchio janus-guard (15.9 KB SBF)"] -.->|"558 CU Sysvar Exit Guard + 3,096 CU Receipt PDA"| V
 ```
 
 ---
@@ -29,12 +29,12 @@ flowchart LR
 | Component | Stack / Key Crates | Responsibility |
 | :--- | :--- | :--- |
 | [janus-core](file:///Users/user/dev%20arc/janus/backend/crates/janus-core) | Rust (`hkdf`, `chacha20poly1305`, `ed25519-dalek`, `x25519-dalek`) | Fixed-point Jupiter Perps liquidation & stop-loss sizing math, multi-venue staleness/outlier-trimming oracle guard, live OFAC SDN SOL screening (`4` real Treasury entries + `0xB10C` JSON sync), fixed privacy buckets, and `XChaCha20-Poly1305` + `X25519` Viewing Keys |
-| [janus-solana](file:///Users/user/dev%20arc/janus/backend/crates/janus-solana) | Rust (`borsh`, `reqwest`, `ed25519-dalek`) | Multi-endpoint Solana v1 RPC pool (`maxSupportedTransactionVersion: 1`), full `ParsedTransactionV1` forensics parser, pure-Rust PDA derivation, and live Borsh account decoders for Jupiter Perps (`Pool`, `Custody`, `Position`, `PositionRequest`) |
-| [janus-auditor](file:///Users/user/dev%20arc/janus/backend/crates/janus-auditor) | Rust (`tokio`, `janus-solana`) | 6-vector forensic BFS linkability auditor (Direct SOL, Shared Private Fee Payer, SPL ATA `.owner`, `CreateATA` rent funding, `CloseAccount` rent sweeps, v0/v1 ALT `loadedAddresses`) + per-asset SOL/USDC post-deposit $\Delta N$ Timing Shield |
-| [janus-venues](file:///Users/user/dev%20arc/janus/backend/crates/janus-venues) | Rust (`reqwest`, `chrono`) | Concurrent multi-venue fair-value oracle aggregator (`Jupiter Price v3`, `Binance`, `Coinbase`), `JupiterPerpsClient` (`v2`/`v1`), `JupiterPredictionAdapter`, and `WorldAdapter` (partial-sign + `lander.world.xyz`) |
-| [janus-api](file:///Users/user/dev%20arc/janus/backend/crates/janus-api) | Rust (`axum`, WebSockets, `rusqlite`) | REST + `/api/ws/prices` stream, SQLite telemetry & audit history, stateless Privacy Cash relayer proxy, and Viewing Key Ed25519 attestation verifier |
-| [programs/janus-guard](file:///Users/user/dev%20arc/janus/programs/janus-guard) | `no_std` Rust **Pinocchio** (`0.12.0`) | Zero-custody SBF program (`7,080` bytes): `AnchorReceipt` commitment PDA (`3,071` CU) & `AssertExitUnlinkability` Instructions Sysvar guard (`283` CU), verified in `LiteSVM` (`programs/janus-guard-tests`) |
-| [frontend](file:///Users/user/dev%20arc/janus/frontend) | **Nuxt 3 + Vue 3 + TypeScript** | Obsidian & Roman Brass terminal (`#090B0E` / `#E5A93C`), 2FA WebCrypto session engine, `snarkjs` WebWorker prover, `lightweight-charts` Perps desk, Polymarket-style Predictions desk, and live 6-vector Proof center |
+| [janus-solana](file:///Users/user/dev%20arc/janus/backend/crates/janus-solana) | Rust (`borsh`, `reqwest`, `ed25519-dalek`) | Multi-endpoint Solana v1 RPC pool (`maxSupportedTransactionVersion: 1` + rate-limit failover + SOL/USDC balance queries), full `ParsedTransactionV1` forensics parser, pure-Rust PDA derivation, and live Borsh account decoders for Jupiter Perps (`Pool`, `Custody`, `Position`, `PositionRequest`) |
+| [janus-auditor](file:///Users/user/dev%20arc/janus/backend/crates/janus-auditor) | Rust (`tokio`, `janus-solana`) | 6-vector forensic BFS linkability auditor (Direct SOL, Shared Private Fee Payer, same-mint SPL ATA `.owner`, `CreateATA` rent funding, `CloseAccount` rent sweeps, writable v0/v1 ALT `loadedAddresses`) with depth-0 pagination + per-asset SOL/USDC post-deposit $\Delta N$ Timing Shield |
+| [janus-venues](file:///Users/user/dev%20arc/janus/backend/crates/janus-venues) | Rust (`reqwest`, `chrono`) | Concurrent multi-venue fair-value oracle aggregator (`Jupiter Price v3`, `Binance`, `Coinbase`), Jupiter `datapi.jup.ag/v2/charts` OHLCV proxy (with Binance fallback), `JupiterPerpsClient` (`v2`/`v1`), `JupiterPredictionAdapter` (with live orderbook & `/trades`), and `WorldAdapter` (partial-sign + `lander.world.xyz`) |
+| [janus-api](file:///Users/user/dev%20arc/janus/backend/crates/janus-api) | Rust (`axum`, WebSockets, `rusqlite`) | REST + shared-cache `/api/ws/prices` stream, redacted-root SHA-256 audit history, stateless Privacy Cash relayer proxy, CORS allowlist, and Viewing Key Ed25519 attestation verifier |
+| [programs/janus-guard](file:///Users/user/dev%20arc/janus/programs/janus-guard) | `no_std` Rust **Pinocchio** (`0.12.0`) | Zero-custody SBF program (`15,928` bytes): prefund-resilient `AnchorReceipt` commitment PDA (`3,096` CU nominal / `5,388` CU prefunded) & non-CPI `AssertExitUnlinkability` Instructions Sysvar + forbidden ATA guard (`558` CU), verified with `7` `LiteSVM` tests (`programs/janus-guard-tests`) |
+| [frontend](file:///Users/user/dev%20arc/janus/frontend) | **Nuxt 3 + Vue 3 + TypeScript** | Solana Hackathon Black/Green/Purple terminal (`#060607` / `#16FF93` / `#A63EFF`), monochrome gradient cards, 2FA **Janus Engine** vault manager, `snarkjs` WebWorker Groth16 prover, TradingView `lightweight-charts` fed by Jupiter OHLCV with live Entry/TP/SL/Liq lines, Prediction Market desk, and client-side `XChaCha20-Poly1305` Viewing Key exporter |
 
 ---
 
