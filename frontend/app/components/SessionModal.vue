@@ -106,7 +106,12 @@ async function handleVerifyExitTarget() {
 
 <template>
   <div v-if="props.open" class="modal-backdrop" @click.self="emit('close')">
-    <section class="modal-card panel" aria-label="Incognito Session Manager">
+    <section
+      class="modal-card panel"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Incognito Session Manager"
+    >
       <div class="modal-header">
         <h2>Incognito Session & Privacy Shield</h2>
         <button type="button" class="close-btn" @click="emit('close')">Close</button>

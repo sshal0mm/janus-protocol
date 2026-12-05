@@ -93,6 +93,8 @@ input, select {
   border-radius: var(--radius-sm);
   padding: 9px 12px;
   outline: none;
+  width: 100%;
+  min-width: 0;
   transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 

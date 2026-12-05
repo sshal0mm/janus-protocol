@@ -278,13 +278,14 @@ async function handleSubmitOrder() {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
   font-size: var(--text-sm);
   color: var(--ink-secondary);
 }
 
 .two-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
 

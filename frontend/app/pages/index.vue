@@ -179,6 +179,7 @@ const activeVerdict = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .pool-note {

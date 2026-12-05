@@ -184,8 +184,8 @@ async function handleVerifyViewingKey() {
       <section class="panel section-card" aria-label="Encrypted Viewing Key Verifier">
         <h2>Viewing Key & Pinocchio Commitment</h2>
         <p class="text-muted desc">
-          Verify an XChaCha20-Poly1305 encrypted compliance envelope (`janus.viewing_key.v2`) and
-          inspect its Ed25519 signature + `janus-guard` anchor commitment without exposing secrets.
+          Verify an XChaCha20-Poly1305 encrypted compliance envelope (<code class="mono">janus.viewing_key.v2</code>) and
+          inspect its Ed25519 signature and <code class="mono">janus-guard</code> anchor commitment without exposing secrets.
         </p>
         <textarea
           v-model="vkJsonInput"

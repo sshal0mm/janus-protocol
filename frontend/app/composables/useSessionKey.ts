@@ -181,6 +181,9 @@ export function formatMicroUsd(micro: string | number | bigint): string {
   const abs = neg ? -raw : raw;
   const dollars = Number(abs) / 1_000_000;
   const sign = neg ? '-' : '';
+  if (dollars >= 1_000_000_000) {
+    return `${sign}$${(dollars / 1_000_000_000).toFixed(2)}B`;
+  }
   if (dollars >= 1_000_000) {
     return `${sign}$${(dollars / 1_000_000).toFixed(2)}M`;
   }

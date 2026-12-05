@@ -119,6 +119,22 @@ function yesPriceCents(market: any): number {
   return Math.max(1, Math.min(99, Math.round(Number(bps) / 100)));
 }
 
+function aggregateTopBids(levels: { price_cents: number; size: number }[] | undefined) {
+  if (!levels?.length) return [];
+  const byPrice = new Map<number, number>();
+  for (const l of levels) {
+    if (l.price_cents <= 0 || l.size <= 0) continue;
+    byPrice.set(l.price_cents, (byPrice.get(l.price_cents) ?? 0) + l.size);
+  }
+  return Array.from(byPrice.entries())
+    .sort((a, b) => b[0] - a[0])
+    .slice(0, 5)
+    .map(([price_cents, size]) => ({ price_cents, size }));
+}
+
+const topYesBids = computed(() => aggregateTopBids(orderbook.value?.yes_levels));
+const topNoBids = computed(() => aggregateTopBids(orderbook.value?.no_levels));
+
 const impliedWinUsd = computed(() => {
   if (!selectedMarket.value || stakeUsd.value <= 0) return 0;
   const yc = yesPriceCents(selectedMarket.value);
@@ -334,14 +350,14 @@ async function handleBuyOutcome() {
             <div class="ob-cols mono">
               <div>
                 <div class="text-long ob-col-title">YES Bids</div>
-                <div v-for="(lvl, idx) in (orderbook.yes_levels || []).slice(0, 5)" :key="idx" class="ob-row">
+                <div v-for="(lvl, idx) in topYesBids" :key="idx" class="ob-row">
                   <span>{{ lvl.price_cents }}¢</span>
                   <span class="text-muted">{{ lvl.size }}</span>
                 </div>
               </div>
               <div>
                 <div class="text-short ob-col-title">NO Bids</div>
-                <div v-for="(lvl, idx) in (orderbook.no_levels || []).slice(0, 5)" :key="idx" class="ob-row">
+                <div v-for="(lvl, idx) in topNoBids" :key="idx" class="ob-row">
                   <span>{{ lvl.price_cents }}¢</span>
                   <span class="text-muted">{{ lvl.size }}</span>
                 </div>
@@ -381,14 +397,22 @@ async function handleBuyOutcome() {
 }
 
 .search-input {
-  min-width: 260px;
-  flex: 1;
+  min-width: 0;
+  width: 280px;
+  max-width: 100%;
+  flex: 1 1 240px;
 }
 
 .filter-controls {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
+}
+
+.filter-controls .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .pred-grid {
@@ -567,6 +591,12 @@ async function handleBuyOutcome() {
 @media (max-width: 980px) {
   .pred-grid {
     grid-template-columns: 1fr;
+  }
+  .events-column {
+    grid-template-columns: 1fr;
+  }
+  .ticket-column {
+    order: -1;
   }
 }
 </style>
