@@ -1,0 +1,19 @@
+[package]
+name = "janus-api"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+janus-core = { path = "../janus-core" }
+janus-auditor = { path = "../janus-auditor" }
+janus-venues = { path = "../janus-venues" }
+axum.workspace = true
+dotenvy.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
