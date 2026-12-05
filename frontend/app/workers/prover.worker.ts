@@ -1,9 +1,10 @@
 import * as snarkjs from 'snarkjs';
+import type { CircuitSignals } from 'snarkjs';
 
 export interface ProverRequest {
   id: string;
   type: 'fullProve';
-  witnessInput: Record<string, unknown>;
+  witnessInput: CircuitSignals;
   wasmPath?: string;
   zkeyPath?: string;
 }
