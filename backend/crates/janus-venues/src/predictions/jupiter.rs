@@ -121,12 +121,15 @@ impl JupiterPredictionAdapter {
                         .to_string();
                     let pricing = m.get("pricing").unwrap_or(&Value::Null);
                     let yes_bid = pricing
-                        .get("buyYesPriceUsd")
-                        .or_else(|| pricing.get("sellYesPriceUsd"))
+                        .get("sellYesPriceUsd")
+                        .or_else(|| pricing.get("buyYesPriceUsd"))
                         .map(|v| (Self::parse_micro_usd(Some(v)) / 100) as u16);
                     let yes_ask = pricing
                         .get("buyYesPriceUsd")
                         .map(|v| (Self::parse_micro_usd(Some(v)) / 100) as u16);
+                    // Jupiter market `pricing.volume` is WHOLE USD, whereas event `volumeUsd` is 1e6 micro-USD.
+                    let market_vol_micro = Self::parse_micro_usd(pricing.get("volume"))
+                        .saturating_mul(1_000_000);
 
                     markets.push(NormalizedMarket {
                         venue: "jupiter_prediction".into(),
@@ -147,7 +150,7 @@ impl JupiterPredictionAdapter {
                             .map(String::from),
                         yes_bid_bps: yes_bid,
                         yes_ask_bps: yes_ask,
-                        volume_micro_usd: Self::parse_micro_usd(pricing.get("volume")),
+                        volume_micro_usd: market_vol_micro,
                         close_time_unix: m.get("closeTime").and_then(|v| v.as_i64()),
                     });
                 }
@@ -168,7 +171,7 @@ impl JupiterPredictionAdapter {
         out
     }
 
-    fn parse_ob_side(arr: Option<&Value>) -> Vec<OrderbookLevel> {
+    pub fn parse_ob_side(arr: Option<&Value>) -> Vec<OrderbookLevel> {
         let Some(items) = arr.and_then(|v| v.as_array()) else {
             return Vec::new();
         };
@@ -176,11 +179,38 @@ impl JupiterPredictionAdapter {
             .iter()
             .filter_map(|row| {
                 let pair = row.as_array()?;
-                let price_cents = pair.first()?.as_u64()? as u16;
-                let size = pair.get(1)?.as_u64()?;
+                let price_cents = pair
+                    .first()?
+                    .as_u64()
+                    .or_else(|| pair.first()?.as_f64().map(|f| f.round().max(0.0) as u64))?
+                    as u16;
+                let size = pair
+                    .get(1)?
+                    .as_u64()
+                    .or_else(|| pair.get(1)?.as_f64().map(|f| f.round().max(0.0) as u64))?;
                 Some(OrderbookLevel { price_cents, size })
             })
             .collect()
+    }
+
+    pub async fn get_market_trades(
+        &self,
+        market_id: &str,
+        limit: usize,
+    ) -> Result<Value, PredictionError> {
+        let resp = self
+            .apply_auth(
+                self.client
+                    .get(format!("{}/trades", self.base_url))
+                    .query(&[
+                        ("marketId", market_id.trim()),
+                        ("limit", &limit.clamp(1, 100).to_string()),
+                    ]),
+            )
+            .send()
+            .await
+            .map_err(|e| PredictionError::Http(e.to_string()))?;
+        Self::read_json(resp).await
     }
 }
 
@@ -276,9 +306,18 @@ impl PredictionVenue for JupiterPredictionAdapter {
         let tx_b64 = json
             .get("transaction")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| PredictionError::Http("Missing transaction in /orders response".into()))?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| PredictionError::ApiError {
+                status: 400,
+                body: "Jupiter Prediction returned no unsigned transaction (wallet may lack USDC or SOL gas)"
+                    .into(),
+            })?
             .to_string();
         let tx_meta = json.get("txMeta").unwrap_or(&Value::Null);
+        let last_valid_block_height = tx_meta.get("lastValidBlockHeight").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        });
 
         Ok(UnsignedOrderTx {
             venue: self.id().into(),
@@ -288,7 +327,7 @@ impl PredictionVenue for JupiterPredictionAdapter {
                 .get("blockhash")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            last_valid_block_height: tx_meta.get("lastValidBlockHeight").and_then(|v| v.as_u64()),
+            last_valid_block_height,
             execution_context: json
                 .get("execution")
                 .and_then(|e| e.get("context"))
@@ -346,6 +385,7 @@ impl PredictionVenue for JupiterPredictionAdapter {
         &self,
         owner_pubkey: &str,
         position_pubkey: &str,
+        _amount_micro: Option<u64>,
     ) -> Result<UnsignedOrderTx, PredictionError> {
         SolanaPubkey::parse(owner_pubkey)
             .map_err(|_| PredictionError::InvalidWallet(owner_pubkey.into()))?;

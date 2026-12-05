@@ -170,6 +170,19 @@ impl WorldAdapter {
             })
             .collect()
     }
+    pub fn parse_lander_response(json: Value) -> Result<ExecutionReceipt, PredictionError> {
+        if let Some(err_obj) = json.get("error").filter(|v| !v.is_null()) {
+            return Err(PredictionError::ApiError {
+                status: 502,
+                body: err_obj.to_string(),
+            });
+        }
+        Ok(ExecutionReceipt {
+            venue: "world".into(),
+            signature: json.get("result").and_then(|v| v.as_str()).map(String::from),
+            raw: json,
+        })
+    }
 }
 
 #[async_trait]
@@ -204,11 +217,13 @@ impl PredictionVenue for WorldAdapter {
             .await
             .map_err(|e| PredictionError::Http(e.to_string()))?;
         let json = Self::read_json(resp).await?;
+        let yes_levels = super::jupiter::JupiterPredictionAdapter::parse_ob_side(json.get("yes"));
+        let no_levels = super::jupiter::JupiterPredictionAdapter::parse_ob_side(json.get("no"));
         Ok(NormalizedOrderbook {
             venue: self.id().into(),
             market_id: market_id.to_string(),
-            yes_levels: vec![],
-            no_levels: vec![],
+            yes_levels,
+            no_levels,
             raw: json,
         })
     }
@@ -277,11 +292,7 @@ impl PredictionVenue for WorldAdapter {
             .await
             .map_err(|e| PredictionError::Http(e.to_string()))?;
         let json = Self::read_json(resp).await?;
-        Ok(ExecutionReceipt {
-            venue: self.id().into(),
-            signature: json.get("result").and_then(|v| v.as_str()).map(String::from),
-            raw: json,
-        })
+        Self::parse_lander_response(json)
     }
 
     async fn get_positions(&self, owner_pubkey: &str) -> Result<Value, PredictionError> {
@@ -289,7 +300,8 @@ impl PredictionVenue for WorldAdapter {
             .map_err(|_| PredictionError::InvalidWallet(owner_pubkey.into()))?;
         let resp = self
             .client
-            .get(format!("{}/api/v1/positions?wallet={owner_pubkey}", self.meta_base))
+            .get(format!("{}/api/v1/positions", self.meta_base))
+            .query(&[("wallet", owner_pubkey)])
             .header("x-api-key", &self.api_key)
             .send()
             .await
@@ -301,7 +313,11 @@ impl PredictionVenue for WorldAdapter {
         &self,
         owner_pubkey: &str,
         position_pubkey: &str,
+        amount_micro: Option<u64>,
     ) -> Result<UnsignedOrderTx, PredictionError> {
+        let close_amount = amount_micro
+            .filter(|&a| a > 0)
+            .ok_or(PredictionError::MissingParam("amount_micro"))?;
         let req = BuildPredictionOrderReq {
             owner_pubkey: owner_pubkey.into(),
             market_id: position_pubkey.into(),
@@ -310,7 +326,7 @@ impl PredictionVenue for WorldAdapter {
             output_mint: Some(WORLD_CASH_MINT.into()),
             is_yes: true,
             is_buy: false,
-            deposit_amount_micro: 1_000_000,
+            deposit_amount_micro: close_amount,
             contracts_micro: None,
             slippage_bps: None,
         };

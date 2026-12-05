@@ -176,6 +176,36 @@ fn oracle_rejects_stale_crossed_and_trims_single_outlier_while_tripping_on_quoru
         evaluate_fair_value(&split, now, &policy),
         Err(FairValueError::CircuitBreakerTripped { .. })
     ));
+
+    // Huge bid-ask spread (>655.35% / >65535 bps) must not u16-wrap and sneak through.
+    let huge_spread = vec![
+        VenueQuote {
+            venue: "jupiter".into(),
+            price: MicroUsd(10_000_000),
+            bid: Some(MicroUsd(1_000_000)),
+            ask: Some(MicroUsd(80_000_000)), // 79,000 bps spread!
+            observed_at_unix: now - 1,
+            confidence_bps: None,
+        },
+        VenueQuote {
+            venue: "binance".into(),
+            price: MicroUsd(10_000_000),
+            bid: None,
+            ask: None,
+            observed_at_unix: now - 1,
+            confidence_bps: None,
+        },
+        VenueQuote {
+            venue: "coinbase".into(),
+            price: MicroUsd(10_000_000),
+            bid: None,
+            ask: None,
+            observed_at_unix: now - 1,
+            confidence_bps: None,
+        },
+    ];
+    let v3 = evaluate_fair_value(&huge_spread, now, &policy).unwrap();
+    assert_eq!(v3.accepted_venues, vec!["binance", "coinbase"]);
 }
 
 #[test]
@@ -334,4 +364,24 @@ fn viewing_keys_encrypt_attest_reject_tampering_and_support_x25519_auditor_wrapp
         unwrap_key_as_auditor(&wrapped, &rogue_secret).unwrap_err(),
         ViewingKeyError::AeadFailed
     );
+
+    // Reject all-zero low-order X25519 point.
+    assert_eq!(
+        wrap_key_for_auditor(&vk, [0u8; 32]).unwrap_err(),
+        ViewingKeyError::KeyDerivationFailed
+    );
+
+    // Deterministic cross-language HKDF parity vector (verified in frontend Vitest too).
+    let parity_vk = derive_viewing_key(
+        &[0x42u8; 32],
+        &ViewingKeyScope {
+            cluster: "mainnet-beta".into(),
+            session_index: 0,
+            scope_id: "audit-2026".into(),
+        },
+    )
+    .unwrap();
+    let parity_hex: String = parity_vk.iter().map(|b| format!("{b:02x}")).collect();
+    println!("JANUS_VK_PARITY_HEX={parity_hex}");
+    assert_eq!(parity_hex.len(), 64);
 }

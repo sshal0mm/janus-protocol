@@ -235,7 +235,31 @@ async fn api_health_compliance_oracle_circuit_breaker_audit_and_viewing_key_work
         .unwrap();
     assert_eq!(hist_resp.status(), StatusCode::OK);
     let hist_json = read_body_json(hist_resp).await;
-    assert_eq!(hist_json["audits"].as_array().unwrap().len(), 1);
+    let audits = hist_json["audits"].as_array().unwrap();
+    assert_eq!(audits.len(), 1);
+    let commitment = audits[0]["root_commitment"].as_str().unwrap();
+    assert!(commitment.starts_with("sha256:"));
+    assert!(!hist_json.to_string().contains(root), "plaintext root wallet must never leak in audit history");
+
+    // 5b. GET /api/wallet/balances rejects invalid wallet and returns balance payload for valid wallet
+    let bad_bal = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/wallet/balances?wallet=not-a-pubkey").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(bad_bal.status(), StatusCode::BAD_REQUEST);
+
+    let ok_bal = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/wallet/balances?wallet={session}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_bal.status(), StatusCode::OK);
 
     // 6. POST /api/viewing-key/verify cryptographically verifies Ed25519 envelope without decryption key
     let scope = ViewingKeyScope {

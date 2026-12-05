@@ -279,13 +279,16 @@ pub fn size_fixed_risk_position(req: &FixedRiskOrderRequest) -> Result<SizedPerp
     )
     .map_err(|_| PerpsMathError::MathOverflow)?;
 
-    // Collateral guarantees full stop-loss distance PLUS open fee, close+impact fees, AND
-    // custody maintenance margin so Jupiter Perps liquidation never pre-empts the stop-loss.
+    // Collateral guarantees full stop-loss distance PLUS open fee, close+impact fees,
+    // custody maintenance margin, and a 5 bps ($0.25 min) borrow/rounding safety buffer
+    // so Jupiter Perps liquidation never pre-empts the stop-loss.
+    let safety_cushion = bps_fee(size_usd.0, 5)?.max(250_000);
     let total_fee_and_margin_reserve = open_base_fee
         .0
         .saturating_add(close_base_fee.0)
-        .saturating_add(price_impact_fee.0)
-        .saturating_add(min_maintenance_margin);
+        .saturating_add(price_impact_fee.0.saturating_mul(2))
+        .saturating_add(min_maintenance_margin)
+        .saturating_add(safety_cushion);
     let required_collateral = req
         .max_loss_budget
         .0
@@ -297,6 +300,13 @@ pub fn size_fixed_risk_position(req: &FixedRiskOrderRequest) -> Result<SizedPerp
         });
     }
     let collateral_usd = MicroUsd(required_collateral);
+    // Post-open margin on-chain has open base + open impact fee deducted.
+    let post_open_collateral = MicroUsd(
+        collateral_usd
+            .0
+            .saturating_sub(open_base_fee.0)
+            .saturating_sub(price_impact_fee.0),
+    );
 
     let implied_leverage_bps = u64::try_from(
         (size_usd.0 as u128)
@@ -320,7 +330,7 @@ pub fn size_fixed_risk_position(req: &FixedRiskOrderRequest) -> Result<SizedPerp
         req.side,
         req.entry_price,
         size_usd,
-        collateral_usd,
+        post_open_collateral,
         MicroUsd::ZERO,
         &req.custody,
     )?;

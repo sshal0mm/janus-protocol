@@ -275,6 +275,9 @@ pub fn wrap_key_for_auditor(
     let eph_pub = X25519PublicKey::from(&eph_secret);
     let auditor_pub = X25519PublicKey::from(auditor_pub_bytes);
     let shared = eph_secret.diffie_hellman(&auditor_pub);
+    if !shared.was_contributory() {
+        return Err(ViewingKeyError::KeyDerivationFailed);
+    }
 
     let hk = Hkdf::<Sha256>::new(Some(b"janus-x25519-wrap-v1"), shared.as_bytes());
     let mut kek = Zeroizing::new([0u8; 32]);
@@ -326,6 +329,9 @@ pub fn unwrap_key_as_auditor(
         .map_err(|e| ViewingKeyError::MalformedEncoding(e.to_string()))?;
 
     let shared = auditor_secret.diffie_hellman(&eph_pub);
+    if !shared.was_contributory() {
+        return Err(ViewingKeyError::KeyDerivationFailed);
+    }
     let hk = Hkdf::<Sha256>::new(Some(b"janus-x25519-wrap-v1"), shared.as_bytes());
     let mut kek = Zeroizing::new([0u8; 32]);
     hk.expand(eph_pub.as_bytes(), kek.as_mut())

@@ -241,3 +241,49 @@ async fn clean_privacy_cash_relayed_session_returns_grade_a_plus_and_timing_shie
     assert!(matured_strong.score_0_to_100 >= 80);
     assert!(matured_strong.warnings.is_empty());
 }
+
+#[tokio::test]
+async fn ignores_jupiter_custodies_in_alts_cross_mint_spl_and_pruned_txs() {
+    let root = "42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi";
+    let session = "Fc1EwQUZyTEagaDvA1utHXCcZNyG1x2PLt2DfNu1cJdH";
+    let other_trader = "FuCC7GoYwt5TsNTjWL23Xx9UKCvC18chjMEFPL3vJDCC";
+
+    let mut sigs = HashMap::new();
+    add_sig(&mut sigs, session, "SigJupTrade");
+    add_sig(&mut sigs, session, "SigPruned"); // missing from txs map -> must not abort scan
+
+    let mut txs = HashMap::new();
+    let mut tx = empty_tx("SigJupTrade", session);
+    tx.program_ids = vec![
+        "PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu".into(),
+        "DoVEsk76QybCEHQGzkvYPWLQu9gzNoZZZt3TPiL597e".into(),
+    ];
+    tx.loaded_readonly = vec![
+        "7xS2gz2bTp3fwCC7knJvUWTEU9Tycczu6VhJYKgi1wdz".into(), // SOL custody
+        root.into(),                                            // even if readonly ALT has unrelated keys
+    ];
+    // Cross-mint activity (session spent SOL, unrelated other_trader gained USDC in same swap/AMM)
+    tx.token_activities = vec![
+        TokenAccountActivity {
+            token_account: "AtaSessWsol11111111111111111111111111111111".into(),
+            owner: session.into(),
+            mint: "So11111111111111111111111111111111111111112".into(),
+            pre_raw_amount: 1_000_000_000,
+            post_raw_amount: 0,
+        },
+        TokenAccountActivity {
+            token_account: "AtaOtherUsdc1111111111111111111111111111111".into(),
+            owner: other_trader.into(),
+            mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
+            pre_raw_amount: 0,
+            post_raw_amount: 50_000_000,
+        },
+    ];
+    txs.insert("SigJupTrade".into(), tx);
+
+    let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 25)
+        .await
+        .expect("pruned single tx must be skipped cleanly");
+    assert!(!rep.linked);
+    assert_eq!(rep.grade, "A+");
+}

@@ -140,6 +140,7 @@ pub trait PredictionVenue: Send + Sync {
         &self,
         owner_pubkey: &str,
         position_pubkey: &str,
+        amount_micro: Option<u64>,
     ) -> Result<UnsignedOrderTx, PredictionError>;
 
     async fn build_claim_payout(
@@ -180,6 +181,10 @@ impl PredictionRegistry {
 
     pub fn world_enabled(&self) -> bool {
         self.world.is_some()
+    }
+
+    pub fn jupiter_adapter(&self) -> &jupiter::JupiterPredictionAdapter {
+        &self.jupiter
     }
 
     pub fn get(&self, venue_id: &str) -> Result<Arc<dyn PredictionVenue>, PredictionError> {

@@ -216,3 +216,102 @@ fn assert_exit_guard_atomically_reverts_price_out_of_bounds() {
         TransactionError::InstructionError(0, InstructionError::Custom(ERR_PRICE_OUT_OF_BOUNDS))
     );
 }
+
+#[test]
+fn anchor_receipt_survives_1_lamport_prefund_dos() {
+    let (mut svm, program_id, session) = setup_svm_with_guard();
+    let nonce: u64 = 99;
+    let (receipt_pda, _) = Address::find_program_address(
+        &[RECEIPT_SEED, session.pubkey().as_ref(), &nonce.to_le_bytes()],
+        &program_id,
+    );
+
+    // Attacker prefunds the receipt PDA with 1,000,000 lamports (rent-exempt for 0 bytes) to break naive CreateAccount!
+    svm.airdrop(&receipt_pda, 1_000_000).unwrap();
+
+    let ix = build_anchor_receipt_ix(
+        program_id,
+        session.pubkey(),
+        receipt_pda,
+        nonce,
+        [0xBB; 32],
+        [0x66; 32],
+        1,
+        1_796_500_000,
+    );
+
+    let tx = Transaction::new(
+        &[&session],
+        Message::new(&[ix], Some(&session.pubkey())),
+        svm.latest_blockhash(),
+    );
+    let meta = svm
+        .send_transaction(tx)
+        .expect("Prefunded receipt PDA must still initialize via Transfer+Allocate+Assign");
+    println!("Prefund-resilient AnchorReceipt CU consumed: {}", meta.compute_units_consumed);
+    let acct = svm.get_account(&receipt_pda).expect("receipt PDA exists");
+    assert_eq!(acct.owner, program_id);
+    assert_eq!(&acct.data[0..8], b"JANUSVK1");
+}
+
+#[test]
+fn assert_exit_guard_reverts_spl_ata_exit_via_extra_forbidden_account() {
+    let (mut svm, program_id, session) = setup_svm_with_guard();
+    let forbidden_root = Address::new_unique();
+    let root_usdc_ata = Address::new_unique();
+
+    let mut guard_ix = build_assert_guard_ix(
+        program_id,
+        session.pubkey(),
+        forbidden_root,
+        300,
+        54_000_000,
+        57_000_000,
+        55_500_000,
+    );
+    // Trailing accounts act as additional forbidden exit addresses (e.g. derived ATAs).
+    guard_ix.accounts.push(AccountMeta::new_readonly(root_usdc_ata, false));
+
+    let sneaky_ata_xfer = transfer(&session.pubkey(), &root_usdc_ata, 5_000_000);
+    let tx = Transaction::new(
+        &[&session],
+        Message::new(&[guard_ix, sneaky_ata_xfer], Some(&session.pubkey())),
+        svm.latest_blockhash(),
+    );
+    let err = svm
+        .send_transaction(tx)
+        .expect_err("Exit touching forbidden derived ATA must fail atomically");
+    assert_eq!(
+        err.err,
+        TransactionError::InstructionError(0, InstructionError::Custom(ERR_FORBIDDEN_ROOT_EXIT_LINK))
+    );
+}
+
+#[test]
+fn assert_exit_guard_reverts_inverted_price_band_or_wide_divergence() {
+    let (mut svm, program_id, session) = setup_svm_with_guard();
+    let forbidden_root = Address::new_unique();
+
+    // Band width exceeds 2x max_divergence_bps (300 bps => max 600 bps width, here ~1800 bps).
+    let wide_guard = build_assert_guard_ix(
+        program_id,
+        session.pubkey(),
+        forbidden_root,
+        300,
+        45_000_000,
+        65_000_000,
+        55_000_000,
+    );
+    let tx = Transaction::new(
+        &[&session],
+        Message::new(&[wide_guard], Some(&session.pubkey())),
+        svm.latest_blockhash(),
+    );
+    let err = svm
+        .send_transaction(tx)
+        .expect_err("Overly wide divergence band must revert");
+    assert_eq!(
+        err.err,
+        TransactionError::InstructionError(0, InstructionError::Custom(ERR_PRICE_OUT_OF_BOUNDS))
+    );
+}

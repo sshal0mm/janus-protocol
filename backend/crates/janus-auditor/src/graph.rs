@@ -22,10 +22,23 @@ pub const PUBLIC_INFRA_ADDRESSES: &[&str] = &[
     "2vV7xhCMWRrcLiwGoTaTRgvx98ku98TRJKPXhsS8jvBV",
     "6VVKJ44WTJGCksTGJHjf1kJWZaMf9Nswgj6w7Dtrw55D",
     "EWLATxsYVfC9asoDqUPvsFTkvKyFtHKFWfJ7WGigHaxp",
-    // Jupiter & World Programs + Canonical Mints
+    // Jupiter & World Programs + Canonical Mints + Shared Custodies & Oracles
     "PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu",
     "5BUwFW4nRbftYTDMbgxykoFWqWHPzahFSNAaaaJtVKsq",
     "37hJBDnntwqhGbK7L6M1bLyvccj4u55CCUiLPdYkiqBN",
+    "7xS2gz2bTp3fwCC7knJvUWTEU9Tycczu6VhJYKgi1wdz",
+    "AQCGyheWPLeo6Qp9WpYS9m3Qj479t7R636N9ey1rEjEn",
+    "5Pv3gM9JrFFH883SWAhvJC9RPYmo8UNxuFtv5bMMALkm",
+    "G18jKKXQwBbrHeiK3C9MRXhkHsLHf7XgCSisykV46EZa",
+    "4vkNeXiYEUizLdrpdPS1eC2mccyM4NUPRtERrk6ZETkk",
+    "DdwY1ELc9rRK7xNL3hTXabSFBmVrTPpfsUZSv2Y3LL1U",
+    "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+    "DoVEsk76QybCEHQGzkvYPWLQu9gzNoZZZt3TPiL597e",
+    "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ",
+    "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+    "AddressLookupTab1e1111111111111111111111111",
+    "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+    "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo",
     "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
     "prediCtPZCttYMvm2W3PtxmMxLmT1dtN7riU6Cxh6tM",
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
@@ -114,6 +127,18 @@ fn push_edge(
 /// Extracts all candidate forensic link edges touching `current_node` from a v0/v1 transaction.
 pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<LinkEdge> {
     let mut edges = Vec::new();
+    let prog_set: HashSet<&str> = tx.program_ids.iter().map(|s| s.as_str()).collect();
+    let push_filtered = |edges: &mut Vec<LinkEdge>,
+                         from: &str,
+                         to: &str,
+                         vector: ForensicLeakVector,
+                         detail: String| {
+        if prog_set.contains(to) {
+            return;
+        }
+        push_edge(edges, from, to, tx, vector, detail);
+    };
+
     let is_relayed_pool_tx = tx
         .program_ids
         .iter()
@@ -122,32 +147,35 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
 
     // 1. CloseAccount rent sweep (fatal identity link even on relayed setups if destination is Root).
     for close in &tx.closed_accounts {
-        if let Some(auth) = &close.authority {
+        let inferred_auth = close.authority.as_deref().or_else(|| {
+            tx.token_activities
+                .iter()
+                .find(|t| t.token_account == close.closed_account && !t.owner.is_empty())
+                .map(|t| t.owner.as_str())
+        });
+        if let Some(auth) = inferred_auth {
             if auth == current_node {
-                push_edge(
+                push_filtered(
                     &mut edges,
                     current_node,
                     &close.destination,
-                    tx,
                     ForensicLeakVector::CloseAccountRentSweep,
                     format!("CloseAccount swept rent from {} -> {}", close.closed_account, close.destination),
                 );
             } else if close.destination == current_node {
-                push_edge(
+                push_filtered(
                     &mut edges,
                     current_node,
                     auth,
-                    tx,
                     ForensicLeakVector::CloseAccountRentSweep,
                     format!("Received CloseAccount rent sweep from {} ({})", close.closed_account, auth),
                 );
             }
         } else if close.destination == current_node {
-            push_edge(
+            push_filtered(
                 &mut edges,
                 current_node,
                 &close.closed_account,
-                tx,
                 ForensicLeakVector::CloseAccountRentSweep,
                 format!("Received CloseAccount rent sweep from {}", close.closed_account),
             );
@@ -157,57 +185,56 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
     // 2. ATA Creation Rent Funding.
     for ata in &tx.ata_creations {
         if ata.funding_payer == current_node {
-            push_edge(
+            push_filtered(
                 &mut edges,
                 current_node,
                 &ata.owner,
-                tx,
                 ForensicLeakVector::AtaCreationRentFunding,
                 format!("Paid ATA creation rent for {}", ata.owner),
             );
         } else if ata.owner == current_node {
-            push_edge(
+            push_filtered(
                 &mut edges,
                 current_node,
                 &ata.funding_payer,
-                tx,
                 ForensicLeakVector::AtaCreationRentFunding,
                 format!("ATA rent funded by {}", ata.funding_payer),
             );
         }
     }
 
-    // 3. SPL Token Owner collapse (preTokenBalances / postTokenBalances owners changing in same tx).
-    let token_senders: Vec<&str> = tx
+    // 3. SPL Token Owner collapse (same-mint preTokenBalances / postTokenBalances owners changing in same tx).
+    let token_senders: Vec<(&str, &str)> = tx
         .token_activities
         .iter()
         .filter(|t| t.post_raw_amount < t.pre_raw_amount && !is_public_infra(&t.owner))
-        .map(|t| t.owner.as_str())
+        .map(|t| (t.owner.as_str(), t.mint.as_str()))
         .collect();
-    let token_receivers: Vec<&str> = tx
+    let token_receivers: Vec<(&str, &str)> = tx
         .token_activities
         .iter()
         .filter(|t| t.post_raw_amount > t.pre_raw_amount && !is_public_infra(&t.owner))
-        .map(|t| t.owner.as_str())
+        .map(|t| (t.owner.as_str(), t.mint.as_str()))
         .collect();
 
-    for &s in &token_senders {
-        for &r in &token_receivers {
+    for &(s, s_mint) in &token_senders {
+        for &(r, r_mint) in &token_receivers {
+            if s_mint != r_mint {
+                continue;
+            }
             if s == current_node {
-                push_edge(
+                push_filtered(
                     &mut edges,
                     current_node,
                     r,
-                    tx,
                     ForensicLeakVector::SplTokenOwnerTransfer,
                     format!("SPL token owner transfer {s} -> {r}"),
                 );
             } else if r == current_node {
-                push_edge(
+                push_filtered(
                     &mut edges,
                     current_node,
                     s,
-                    tx,
                     ForensicLeakVector::SplTokenOwnerTransfer,
                     format!("SPL token owner receipt from {s}"),
                 );
@@ -223,21 +250,30 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
         if let Some(fp) = &tx.fee_payer {
             if !is_public_infra(fp) {
                 if fp != current_node {
-                    push_edge(
+                    push_filtered(
                         &mut edges,
                         current_node,
                         fp,
-                        tx,
                         ForensicLeakVector::SharedPrivateFeePayer,
                         format!("Transaction fee payer was private wallet {fp}"),
                     );
                 } else {
+                    let active_counterparties: HashSet<&str> = tx
+                        .sol_balance_deltas
+                        .iter()
+                        .map(|(a, _)| a.as_str())
+                        .chain(tx.token_activities.iter().map(|t| t.owner.as_str()))
+                        .chain(tx.ata_creations.iter().map(|a| a.owner.as_str()))
+                        .chain(tx.closed_accounts.iter().map(|c| c.destination.as_str()))
+                        .collect();
                     for acct in &tx.static_accounts {
-                        push_edge(
+                        if !active_counterparties.is_empty() && !active_counterparties.contains(acct.as_str()) {
+                            continue;
+                        }
+                        push_filtered(
                             &mut edges,
                             current_node,
                             acct,
-                            tx,
                             ForensicLeakVector::SharedPrivateFeePayer,
                             format!("Sponsored transaction fee for {acct}"),
                         );
@@ -250,7 +286,7 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
         let mut negs = Vec::new();
         let mut pos = Vec::new();
         for (acct, delta) in &tx.sol_balance_deltas {
-            if is_public_infra(acct) {
+            if is_public_infra(acct) || prog_set.contains(acct.as_str()) {
                 continue;
             }
             if *delta < 0 {
@@ -262,20 +298,18 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
         for (s, _) in &negs {
             for (r, _) in &pos {
                 if *s == current_node {
-                    push_edge(
+                    push_filtered(
                         &mut edges,
                         current_node,
                         r,
-                        tx,
                         ForensicLeakVector::DirectSolTransfer,
                         format!("Direct SOL outflow from {s} -> {r}"),
                     );
                 } else if *r == current_node {
-                    push_edge(
+                    push_filtered(
                         &mut edges,
                         current_node,
                         s,
-                        tx,
                         ForensicLeakVector::DirectSolTransfer,
                         format!("Direct SOL inflow from {s} -> {r}"),
                     );
@@ -284,13 +318,13 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
         }
     }
 
-    // 6. v0/v1 ALT loaded addresses overlap (catches counterparties hidden inside Address Lookup Tables).
-    for alt_addr in tx.loaded_writable.iter().chain(tx.loaded_readonly.iter()) {
-        push_edge(
+    // 6. v0/v1 ALT writable loaded addresses overlap (catches counterparties in writable ALT slots
+    // while ignoring shared read-only pool/custody/oracle PDAs).
+    for alt_addr in &tx.loaded_writable {
+        push_filtered(
             &mut edges,
             current_node,
             alt_addr,
-            tx,
             ForensicLeakVector::AltLoadedAccountOverlap,
             format!("Co-appeared with {alt_addr} inside v0/v1 ALT loadedAddresses"),
         );
@@ -350,11 +384,37 @@ pub async fn audit_unlinkability(
         }
         nodes_scanned += 1;
 
-        let sigs = rpc.get_signatures_for_address(&current, sig_limit).await?;
+        let mut sigs = rpc.get_signatures_for_address(&current, sig_limit).await?;
+        if depth == 0 && sigs.len() == sig_limit {
+            let mut before = sigs.last().map(|s| s.signature.clone());
+            for _page in 0..3 {
+                let Some(cursor) = before.as_deref() else {
+                    break;
+                };
+                let more = rpc
+                    .get_signatures_for_address_before(&current, sig_limit, Some(cursor))
+                    .await?;
+                if more.is_empty() {
+                    break;
+                }
+                let got = more.len();
+                before = more.last().map(|s| s.signature.clone());
+                sigs.extend(more);
+                if got < sig_limit {
+                    break;
+                }
+            }
+        }
+
         for s in sigs {
             if !tx_cache.contains_key(&s.signature) {
-                let parsed = rpc.get_transaction_v1(&s.signature).await?;
-                tx_cache.insert(s.signature.clone(), parsed);
+                match rpc.get_transaction_v1(&s.signature).await {
+                    Ok(parsed) => {
+                        tx_cache.insert(s.signature.clone(), parsed);
+                    }
+                    Err(RpcError::ParseError(_)) => continue,
+                    Err(e) => return Err(e.into()),
+                }
             }
             let tx = &tx_cache[&s.signature];
             let edges = extract_tx_edges(&current, tx);

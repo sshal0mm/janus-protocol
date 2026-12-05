@@ -2,12 +2,14 @@ pub mod oracle_feed;
 pub mod perps;
 pub mod predictions;
 
-pub use oracle_feed::{LiveOracleAggregator, PerpAsset};
+pub use oracle_feed::{
+    fetch_perp_candles, LiveOracleAggregator, PerpAsset, PerpCandle, PerpCandlesResponse,
+};
 pub use perps::{
     CloseAllResponse, DecreasePositionRequest, DecreasePositionResponse, ExecutePerpsTxRequest,
     ExecutePerpsTxResponse, IncreasePositionRequest, IncreasePositionResponse,
-    JupiterPerpsClient, PerpMarketOverview, PerpsError, PoolInfo, TpslCreateRequest,
-    TpslPatchRequest,
+    JupiterPerpsClient, LimitOrderRequest, PerpMarketOverview, PerpsError, PoolInfo,
+    TpslCreateRequest, TpslPatchRequest,
 };
 pub use predictions::{
     jupiter::JupiterPredictionAdapter,

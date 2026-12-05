@@ -124,7 +124,7 @@ fn pure_rust_pda_derivation_and_anchor_ix_serialization_work() {
         },
     )
     .unwrap();
-    assert_eq!(hex_prefix(&inc_bytes[..8]), "b7c661a92301e139");
+    assert_eq!(hex_prefix(&inc_bytes[..8]), "b855c71869ab9c38");
 
     let dec_bytes = serialize_create_decrease_position_request2(
         &CreateDecreasePositionRequest2Params {
@@ -133,14 +133,14 @@ fn pure_rust_pda_derivation_and_anchor_ix_serialization_work() {
             request_type: RequestType::Trigger,
             price_slippage: None,
             jupiter_minimum_out: None,
-            trigger_price: 50_000_000,
-            trigger_above_threshold: false,
+            trigger_price: Some(50_000_000),
+            trigger_above_threshold: Some(false),
             entire_position: Some(true),
             counter: 43,
         },
     )
     .unwrap();
-    assert_eq!(hex_prefix(&dec_bytes[..8]), "37270c16d8733565");
+    assert_eq!(hex_prefix(&dec_bytes[..8]), "6940c952fa0e6d4d");
 }
 
 fn hex_prefix(bytes: &[u8]) -> String {

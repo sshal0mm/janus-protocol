@@ -475,26 +475,26 @@ pub struct CreateDecreasePositionRequest2Params {
     pub request_type: RequestType,
     pub price_slippage: Option<u64>,
     pub jupiter_minimum_out: Option<u64>,
-    pub trigger_price: u64,
-    pub trigger_above_threshold: bool,
+    pub trigger_price: Option<u64>,
+    pub trigger_above_threshold: Option<bool>,
     pub entire_position: Option<bool>,
     pub counter: u64,
 }
 
-/// Serializes owner-only fallback instruction data for `createIncreasePositionMarketRequest`.
+/// Serializes owner-only fallback instruction data for `create_increase_position_market_request`.
 pub fn serialize_create_increase_position_market_request(
     params: &CreateIncreasePositionMarketRequestParams,
 ) -> Result<Vec<u8>, PerpsOnchainError> {
-    let mut out = anchor_ix_discriminator("createIncreasePositionMarketRequest").to_vec();
+    let mut out = anchor_ix_discriminator("create_increase_position_market_request").to_vec();
     borsh::to_writer(&mut out, params).map_err(|e| PerpsOnchainError::BorshError(e.to_string()))?;
     Ok(out)
 }
 
-/// Serializes owner-only fallback instruction data for `createDecreasePositionRequest2` (Market or Trigger TP/SL).
+/// Serializes owner-only fallback instruction data for `create_decrease_position_request2` (Market or Trigger TP/SL).
 pub fn serialize_create_decrease_position_request2(
     params: &CreateDecreasePositionRequest2Params,
 ) -> Result<Vec<u8>, PerpsOnchainError> {
-    let mut out = anchor_ix_discriminator("createDecreasePositionRequest2").to_vec();
+    let mut out = anchor_ix_discriminator("create_decrease_position_request2").to_vec();
     borsh::to_writer(&mut out, params).map_err(|e| PerpsOnchainError::BorshError(e.to_string()))?;
     Ok(out)
 }

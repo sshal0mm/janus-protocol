@@ -2,7 +2,7 @@ use crate::privacy_proxy::PrivacyCashProxy;
 use crate::store::TelemetryStore;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -18,9 +18,10 @@ use janus_solana::{
     HttpSolanaRpcPool, SolanaClusterRpc, SolanaRpcConfig, SOL_CUSTODY_PUBKEY,
 };
 use janus_venues::{
-    BuildPredictionOrderReq, DecreasePositionRequest, ExecutePerpsTxRequest,
-    ExecutePredictionOrderReq, IncreasePositionRequest, JupiterPerpsClient, LiveOracleAggregator,
-    PerpAsset, PredictionError, PredictionRegistry, TpslCreateRequest, TpslPatchRequest,
+    fetch_perp_candles, BuildPredictionOrderReq, DecreasePositionRequest, ExecutePerpsTxRequest,
+    ExecutePredictionOrderReq, IncreasePositionRequest, JupiterPerpsClient, LimitOrderRequest,
+    LiveOracleAggregator, PerpAsset, PredictionError, PredictionRegistry, TpslCreateRequest,
+    TpslPatchRequest,
 };
 use reqwest::Client;
 use serde::Deserialize;
@@ -28,7 +29,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 pub const OFAC_SOL_JSON_MIRROR: &str =
     "https://raw.githubusercontent.com/0xB10C/ofac-sanctioned-digital-currency-addresses/lists/sanctioned_addresses_SOL.json";
@@ -42,6 +43,8 @@ pub struct AppState {
     pub oracle: LiveOracleAggregator,
     /// Optional test override to deterministically test oracle divergence / quorum handling.
     pub oracle_test_quotes: Arc<RwLock<Option<Vec<VenueQuote>>>>,
+    /// Shared broadcast cache for `/api/ws/prices` (2s TTL across all connected clients).
+    pub price_cache: Arc<RwLock<Option<(i64, Value)>>>,
     pub privacy_proxy: PrivacyCashProxy,
     pub store: TelemetryStore,
     pub http: Client,
@@ -84,6 +87,7 @@ impl AppState {
             predictions,
             oracle: LiveOracleAggregator::new(http.clone(), jup_key, FairValuePolicy::default()),
             oracle_test_quotes: Arc::new(RwLock::new(None)),
+            price_cache: Arc::new(RwLock::new(None)),
             privacy_proxy: PrivacyCashProxy::new(http.clone()),
             store,
             http,
@@ -105,6 +109,7 @@ impl AppState {
             predictions,
             oracle: LiveOracleAggregator::new(http.clone(), None, FairValuePolicy::default()),
             oracle_test_quotes: Arc::new(RwLock::new(None)),
+            price_cache: Arc::new(RwLock::new(None)),
             privacy_proxy: PrivacyCashProxy::new(http.clone()),
             store,
             http,
@@ -139,15 +144,47 @@ impl IntoResponse for ApiError {
     }
 }
 
+fn build_cors_layer() -> CorsLayer {
+    let mut allowed: Vec<HeaderValue> = vec![
+        HeaderValue::from_static("http://localhost:3000"),
+        HeaderValue::from_static("http://127.0.0.1:3000"),
+        HeaderValue::from_static("http://localhost:3001"),
+        HeaderValue::from_static("http://127.0.0.1:3001"),
+    ];
+    if let Ok(extra) = std::env::var("ALLOWED_ORIGINS") {
+        for raw in extra.split(',') {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if let Ok(hv) = HeaderValue::from_str(trimmed) {
+                    allowed.push(hv);
+                }
+            }
+        }
+    }
+
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(allowed))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static("x-api-key"),
+        ])
+}
+
 pub fn build_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let cors = build_cors_layer();
 
     Router::new()
         .route("/api/health", get(health))
         .route("/api/ws/prices", get(ws_prices))
+        .route("/api/wallet/balances", get(wallet_balances))
         // Privacy Cash proxy & timing shield
         .route("/api/privacy/telemetry", get(privacy_telemetry))
         .route("/api/privacy/timing-shield", post(privacy_timing_shield))
@@ -163,10 +200,11 @@ pub fn build_router(state: AppState) -> Router {
         // Forensic 6-vector auditor
         .route("/api/audit/unlinkability", post(audit_unlinkability_route))
         .route("/api/audit/history", get(audit_history))
-        // Jupiter Perps telemetry, sizing & execution
+        // Jupiter Perps telemetry, charts, sizing & execution
         .route("/api/perps/markets", get(perps_markets))
+        .route("/api/perps/candles", get(perps_candles))
         .route("/api/perps/positions", get(perps_positions))
-        .route("/api/perps/orders/limit", get(perps_limit_orders))
+        .route("/api/perps/orders/limit", get(perps_limit_orders).post(perps_limit_order_create))
         .route("/api/perps/trades", get(perps_trades))
         .route("/api/perps/size", post(perps_size))
         .route("/api/perps/increase", post(perps_increase))
@@ -177,6 +215,7 @@ pub fn build_router(state: AppState) -> Router {
         // Pluggable Predictions (Jupiter Prediction + World)
         .route("/api/predictions/events", get(predictions_events))
         .route("/api/predictions/orderbook/:venue/:market_id", get(predictions_orderbook))
+        .route("/api/predictions/trades/:venue/:market_id", get(predictions_market_trades))
         .route("/api/predictions/positions", get(predictions_positions))
         .route("/api/predictions/order", post(predictions_order))
         .route("/api/predictions/execute", post(predictions_execute))
@@ -209,22 +248,38 @@ async fn ws_prices(
     ws.on_upgrade(move |socket| handle_ws_prices(socket, st))
 }
 
+async fn get_cached_prices_payload(st: &AppState) -> Value {
+    let now = Utc::now().timestamp();
+    {
+        let cache = st.price_cache.read().await;
+        if let Some((ts, ref cached)) = *cache {
+            if now.saturating_sub(ts) < 2 {
+                return cached.clone();
+            }
+        }
+    }
+    let (sol, btc, eth) = tokio::join!(
+        eval_fair_value_for(st, PerpAsset::Sol),
+        eval_fair_value_for(st, PerpAsset::Btc),
+        eval_fair_value_for(st, PerpAsset::Eth),
+    );
+    let payload = json!({
+        "timestamp_unix": now,
+        "sol": sol.ok(),
+        "btc": btc.ok(),
+        "eth": eth.ok(),
+    });
+    let mut cache = st.price_cache.write().await;
+    *cache = Some((Utc::now().timestamp(), payload.clone()));
+    payload
+}
+
 async fn handle_ws_prices(mut socket: WebSocket, st: AppState) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                let (sol, btc, eth) = tokio::join!(
-                    eval_fair_value_for(&st, PerpAsset::Sol),
-                    eval_fair_value_for(&st, PerpAsset::Btc),
-                    eval_fair_value_for(&st, PerpAsset::Eth),
-                );
-                let payload = json!({
-                    "timestamp_unix": Utc::now().timestamp(),
-                    "sol": sol.ok(),
-                    "btc": btc.ok(),
-                    "eth": eth.ok(),
-                });
+                let payload = get_cached_prices_payload(&st).await;
                 if socket.send(Message::Text(payload.to_string())).await.is_err() {
                     break;
                 }
@@ -236,6 +291,26 @@ async fn handle_ws_prices(mut socket: WebSocket, st: AppState) {
             }
         }
     }
+}
+
+async fn wallet_balances(
+    State(st): State<AppState>,
+    Query(q): Query<WalletQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let parsed = SolanaPubkey::parse(&q.wallet)
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wallet", q.wallet.clone()))?;
+    let (sol_lamports, usdc_micro) = st
+        .rpc
+        .get_sol_and_usdc_balances(parsed.as_str())
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "rpc_error", e.to_string()))?;
+    Ok(Json(json!({
+        "wallet": parsed.as_str(),
+        "sol_lamports": sol_lamports,
+        "sol": (sol_lamports as f64) / 1_000_000_000.0,
+        "usdc_micro": usdc_micro,
+        "usdc": (usdc_micro as f64) / 1_000_000.0,
+    })))
 }
 
 async fn eval_fair_value_for(
@@ -552,6 +627,35 @@ async fn perps_positions(
     Ok(Json(data))
 }
 
+#[derive(Deserialize)]
+struct CandlesQuery {
+    #[serde(default = "default_asset")]
+    asset: String,
+    #[serde(default = "default_interval")]
+    interval: String,
+    #[serde(default = "default_candles_limit")]
+    limit: usize,
+}
+
+fn default_interval() -> String {
+    "15m".into()
+}
+fn default_candles_limit() -> usize {
+    120
+}
+
+async fn perps_candles(
+    State(st): State<AppState>,
+    Query(q): Query<CandlesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let asset = PerpAsset::parse(&q.asset)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "unknown_asset", q.asset.clone()))?;
+    let candles = fetch_perp_candles(&st.http, asset, &q.interval, q.limit)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "candles_upstream_error", e))?;
+    Ok(Json(serde_json::to_value(candles).unwrap_or(json!({}))))
+}
+
 async fn perps_limit_orders(
     State(st): State<AppState>,
     Query(q): Query<WalletQuery>,
@@ -559,6 +663,18 @@ async fn perps_limit_orders(
     let data = st
         .perps
         .get_limit_orders(&q.wallet)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "perps_api_error", e.to_string()))?;
+    Ok(Json(data))
+}
+
+async fn perps_limit_order_create(
+    State(st): State<AppState>,
+    Json(req): Json<LimitOrderRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let data = st
+        .perps
+        .build_limit_order(&req)
         .await
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "perps_api_error", e.to_string()))?;
     Ok(Json(data))
@@ -800,6 +916,28 @@ async fn predictions_orderbook(
     Ok(Json(serde_json::to_value(ob).unwrap_or(json!({}))))
 }
 
+async fn predictions_market_trades(
+    State(st): State<AppState>,
+    Path((venue, market_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    match venue.trim().to_ascii_lowercase().as_str() {
+        "jupiter_prediction" | "jupiter" => {
+            let trades = st
+                .predictions
+                .jupiter_adapter()
+                .get_market_trades(&market_id, 25)
+                .await
+                .map_err(map_pred_err)?;
+            Ok(Json(trades))
+        }
+        other => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "trades_not_supported",
+            format!("Market trades feed unavailable for venue '{other}'"),
+        )),
+    }
+}
+
 #[derive(Deserialize)]
 struct PredPosQuery {
     venue: Option<String>,
@@ -868,6 +1006,8 @@ struct PredActionBody {
     venue: String,
     owner_pubkey: String,
     position_pubkey: String,
+    #[serde(default)]
+    amount_micro: Option<u64>,
 }
 
 async fn predictions_close(
@@ -876,7 +1016,7 @@ async fn predictions_close(
 ) -> Result<Json<Value>, ApiError> {
     let adapter = st.predictions.get(&req.venue).map_err(map_pred_err)?;
     let tx = adapter
-        .build_close_position(&req.owner_pubkey, &req.position_pubkey)
+        .build_close_position(&req.owner_pubkey, &req.position_pubkey, req.amount_micro)
         .await
         .map_err(map_pred_err)?;
     Ok(Json(serde_json::to_value(tx).unwrap_or(json!({}))))

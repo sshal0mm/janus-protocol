@@ -101,7 +101,8 @@ pub fn evaluate_fair_value(
                 rejected.push((q.venue.clone(), "crossed or invalid bid/ask".to_string()));
                 continue;
             }
-            let spread_bps = (((ask.0 - bid.0) as u128 * 10_000) / (q.price.0 as u128)) as u16;
+            let spread_bps = (((ask.0 - bid.0) as u128 * 10_000) / (q.price.0 as u128))
+                .min(u16::MAX as u128) as u16;
             if spread_bps > policy.max_quote_spread_bps.0 {
                 rejected.push((
                     q.venue.clone(),

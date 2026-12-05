@@ -26,7 +26,7 @@ fn prediction_registry_activates_world_only_when_key_present() {
 }
 
 #[test]
-fn jupiter_prediction_parses_micro_usd_volumes_accurately() {
+fn jupiter_prediction_parses_micro_usd_volumes_bid_ask_and_float_orderbook_accurately() {
     let fixture = json!({
         "data": [{
             "eventId": "POLY-770450",
@@ -38,17 +38,24 @@ fn jupiter_prediction_parses_micro_usd_volumes_accurately() {
             "markets": [{
                 "marketId": "POLY-3215008",
                 "status": "open",
-                "title": "25 bps increase",
-                "pricing": { "buyYesPriceUsd": 620000, "volume": "5000000000" }
+                "title": "No change",
+                "pricing": { "sellYesPriceUsd": 610000, "buyYesPriceUsd": 620000, "volume": 22339810 }
             }]
         }]
     });
     let events = JupiterPredictionAdapter::parse_events_json(&fixture);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].volume_micro_usd, 105_130_110_000_000); // $105.13M, NOT $105T!
+    assert_eq!(events[0].volume_micro_usd, 105_130_110_000_000); // $105.13M
     assert_eq!(events[0].volume_24h_micro_usd, 10_073_284_000_000);
     assert_eq!(events[0].markets[0].market_id, "POLY-3215008");
+    assert_eq!(events[0].markets[0].yes_bid_bps, Some(6100));
     assert_eq!(events[0].markets[0].yes_ask_bps, Some(6200));
+    assert_eq!(events[0].markets[0].volume_micro_usd, 22_339_810_000_000);
+
+    let ob_yes = json!([[61, 1166.66], [60, 500]]);
+    let levels = JupiterPredictionAdapter::parse_ob_side(Some(&ob_yes));
+    assert_eq!(levels.len(), 2);
+    assert_eq!(levels[0].size, 1167);
 }
 
 #[tokio::test]
@@ -70,6 +77,28 @@ async fn jupiter_prediction_blocks_buy_orders_below_five_dollars_before_network(
         .await
         .unwrap_err();
     assert!(matches!(err, PredictionError::BelowMinimumOrder { .. }));
+}
+
+#[tokio::test]
+async fn world_adapter_rejects_lander_jsonrpc_errors_and_missing_close_amount() {
+    let err = WorldAdapter::parse_lander_response(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": { "code": -32002, "message": "Transaction simulation failed" }
+    }))
+    .unwrap_err();
+    assert!(matches!(err, PredictionError::ApiError { status: 502, .. }));
+
+    let world = WorldAdapter::new(Client::new(), "test-key");
+    let close_err = world
+        .build_close_position(
+            "9fhQBbumKEFuXtMBDw8AaQyAjCorLGJQiS3skWZdQyQD",
+            "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(close_err, PredictionError::MissingParam("amount_micro")));
 }
 
 #[test]

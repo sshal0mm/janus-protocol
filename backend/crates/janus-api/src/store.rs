@@ -1,18 +1,28 @@
 use janus_auditor::LinkabilityReport;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditHistoryRow {
     pub id: i64,
-    pub root_wallet: String,
+    pub root_commitment: String,
     pub session_wallet: String,
     pub linked: bool,
     pub hop_distance: Option<u8>,
     pub grade: String,
     pub created_at_unix: i64,
+}
+
+pub fn redact_root_commitment(root_wallet: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"janus:audit:");
+    h.update(root_wallet.trim().as_bytes());
+    let digest = h.finalize();
+    let hex_prefix: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex_prefix}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,18 +105,6 @@ impl TelemetryStore {
 
     pub fn estimate_velocity_notes_per_min(&self, asset: &str) -> Result<Option<f64>, rusqlite::Error> {
         let guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let mut stmt = guard.prepare(
-            "SELECT next_index, observed_at_unix FROM merkle_snapshots WHERE asset = ?1 ORDER BY observed_at_unix ASC LIMIT 1",
-        )?;
-        let mut first_rows = stmt.query(params![asset])?;
-        let Some(first) = first_rows.next()? else {
-            return Ok(None);
-        };
-        let first_idx: i64 = first.get(0)?;
-        let first_ts: i64 = first.get(1)?;
-        drop(first_rows);
-        drop(stmt);
-
         let mut latest_stmt = guard.prepare(
             "SELECT next_index, observed_at_unix FROM merkle_snapshots WHERE asset = ?1 ORDER BY observed_at_unix DESC LIMIT 1",
         )?;
@@ -116,6 +114,19 @@ impl TelemetryStore {
         };
         let last_idx: i64 = last.get(0)?;
         let last_ts: i64 = last.get(1)?;
+        drop(last_rows);
+        drop(latest_stmt);
+
+        let window_start = last_ts.saturating_sub(1800);
+        let mut stmt = guard.prepare(
+            "SELECT next_index, observed_at_unix FROM merkle_snapshots WHERE asset = ?1 AND observed_at_unix >= ?2 ORDER BY observed_at_unix ASC LIMIT 1",
+        )?;
+        let mut first_rows = stmt.query(params![asset, window_start])?;
+        let Some(first) = first_rows.next()? else {
+            return Ok(None);
+        };
+        let first_idx: i64 = first.get(0)?;
+        let first_ts: i64 = first.get(1)?;
 
         let dt = last_ts - first_ts;
         if dt <= 0 || last_idx < first_idx {
@@ -131,12 +142,15 @@ impl TelemetryStore {
         created_at_unix: i64,
     ) -> Result<(), rusqlite::Error> {
         let guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let report_json = serde_json::to_string(report).unwrap_or_else(|_| "{}".into());
+        let root_commitment = redact_root_commitment(&report.root_wallet);
+        let mut redacted = report.clone();
+        redacted.root_wallet = root_commitment.clone();
+        let report_json = serde_json::to_string(&redacted).unwrap_or_else(|_| "{}".into());
         guard.execute(
             "INSERT INTO audit_reports (root_wallet, session_wallet, linked, hop_distance, grade, report_json, created_at_unix)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                report.root_wallet,
+                root_commitment,
                 report.session_wallet,
                 if report.linked { 1i64 } else { 0i64 },
                 report.hop_distance.map(|h| h as i64),
@@ -157,9 +171,15 @@ impl TelemetryStore {
         let rows = stmt.query_map(params![limit as i64], |r| {
             let linked_i: i64 = r.get(3)?;
             let hop_i: Option<i64> = r.get(4)?;
+            let stored_root: String = r.get(1)?;
+            let root_commitment = if stored_root.starts_with("sha256:") {
+                stored_root
+            } else {
+                redact_root_commitment(&stored_root)
+            };
             Ok(AuditHistoryRow {
                 id: r.get(0)?,
-                root_wallet: r.get(1)?,
+                root_commitment,
                 session_wallet: r.get(2)?,
                 linked: linked_i != 0,
                 hop_distance: hop_i.map(|v| v as u8),

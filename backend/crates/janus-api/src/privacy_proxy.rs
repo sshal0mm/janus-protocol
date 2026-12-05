@@ -61,13 +61,11 @@ impl PrivacyCashProxy {
     }
 
     pub async fn get_merkle_root(&self, token: Option<&str>) -> Result<Value, PrivacyProxyError> {
-        let url = match token.filter(|t| !t.trim().is_empty() && t.trim() != "sol") {
-            Some(tok) => format!("{}/merkle/root?token={tok}", self.base_url),
-            None => format!("{}/merkle/root", self.base_url),
-        };
-        let resp = self
-            .client
-            .get(url)
+        let mut req = self.client.get(format!("{}/merkle/root", self.base_url));
+        if let Some(tok) = token.filter(|t| !t.trim().is_empty() && t.trim() != "sol") {
+            req = req.query(&[("token", tok.trim())]);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| PrivacyProxyError::Http(e.to_string()))?;
@@ -80,13 +78,16 @@ impl PrivacyCashProxy {
         end: u64,
         token: Option<&str>,
     ) -> Result<Value, PrivacyProxyError> {
-        let mut url = format!("{}/utxos/range?start={start}&end={end}", self.base_url);
+        let start_s = start.to_string();
+        let end_s = end.to_string();
+        let mut params: Vec<(&str, &str)> = vec![("start", &start_s), ("end", &end_s)];
         if let Some(tok) = token.filter(|t| !t.trim().is_empty() && t.trim() != "sol") {
-            url.push_str(&format!("&token={tok}"));
+            params.push(("token", tok.trim()));
         }
         let resp = self
             .client
-            .get(url)
+            .get(format!("{}/utxos/range", self.base_url))
+            .query(&params)
             .send()
             .await
             .map_err(|e| PrivacyProxyError::Http(e.to_string()))?;
@@ -100,7 +101,7 @@ impl PrivacyCashProxy {
     ) -> Result<Value, PrivacyProxyError> {
         let mut body = serde_json::json!({ "encrypted_outputs": encrypted_outputs });
         if let Some(tok) = token.filter(|t| !t.trim().is_empty() && t.trim() != "sol") {
-            body["token"] = serde_json::json!(tok);
+            body["token"] = serde_json::json!(tok.trim());
         }
         let resp = self
             .client
@@ -117,13 +118,14 @@ impl PrivacyCashProxy {
         commitments_csv: &str,
         token: Option<&str>,
     ) -> Result<Value, PrivacyProxyError> {
-        let mut url = format!("{}/merkle/proofv2/?commitments={commitments_csv}", self.base_url);
+        let mut params: Vec<(&str, &str)> = vec![("commitments", commitments_csv.trim())];
         if let Some(tok) = token.filter(|t| !t.trim().is_empty() && t.trim() != "sol") {
-            url.push_str(&format!("&token={tok}"));
+            params.push(("token", tok.trim()));
         }
         let resp = self
             .client
-            .get(url)
+            .get(format!("{}/merkle/proofv2/", self.base_url))
+            .query(&params)
             .send()
             .await
             .map_err(|e| PrivacyProxyError::Http(e.to_string()))?;

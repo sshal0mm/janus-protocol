@@ -124,6 +124,19 @@ pub trait SolanaClusterRpc: Send + Sync {
     ) -> Result<SimulateTxResult, RpcError>;
 
     async fn get_latest_blockhash(&self) -> Result<(String, u64), RpcError>;
+
+    async fn get_signatures_for_address_before(
+        &self,
+        address: &str,
+        limit: usize,
+        _before: Option<&str>,
+    ) -> Result<Vec<SigInfo>, RpcError> {
+        self.get_signatures_for_address(address, limit).await
+    }
+
+    async fn get_sol_and_usdc_balances(&self, _address: &str) -> Result<(u64, u64), RpcError> {
+        Ok((0, 0))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -230,7 +243,19 @@ impl HttpSolanaRpcPool {
                                 .and_then(|m| m.as_str())
                                 .unwrap_or("unknown rpc error")
                                 .to_string();
-                            // Do not retry non-transient invalid argument errors on same endpoint.
+                            let msg_lc = msg.to_ascii_lowercase();
+                            let transient_jsonrpc = matches!(code, -32005 | -32016 | -32429 | -32009)
+                                || msg_lc.contains("429")
+                                || msg_lc.contains("rate limit")
+                                || msg_lc.contains("too many requests");
+                            if transient_jsonrpc {
+                                last_err = format!("JSON-RPC {code}: {msg}");
+                                if attempt < self.config.max_retries_per_endpoint {
+                                    tokio::time::sleep(Duration::from_millis(200 * (1 << attempt))).await;
+                                    continue;
+                                }
+                                break;
+                            }
                             return Err(RpcError::JsonRpc { code, message: msg });
                         }
                         return Ok(body.get("result").cloned().unwrap_or(Value::Null));
@@ -371,6 +396,84 @@ impl SolanaClusterRpc for HttpSolanaRpcPool {
             .and_then(|h| h.as_u64())
             .unwrap_or(0);
         Ok((blockhash, last_valid))
+    }
+
+    async fn get_signatures_for_address_before(
+        &self,
+        address: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<Vec<SigInfo>, RpcError> {
+        let mut opts = json!({ "limit": limit, "commitment": "confirmed" });
+        if let Some(sig) = before {
+            opts["before"] = json!(sig);
+        }
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getSignaturesForAddress",
+            "params": [address, opts]
+        });
+        let result = self.call_with_failover(&payload).await?;
+        let arr = result
+            .as_array()
+            .ok_or_else(|| RpcError::ParseError("expected array from getSignaturesForAddress".into()))?;
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(sig) = item.get("signature").and_then(|s| s.as_str()) else {
+                continue;
+            };
+            out.push(SigInfo {
+                signature: sig.to_string(),
+                slot: item.get("slot").and_then(|s| s.as_u64()).unwrap_or(0),
+                block_time: item.get("blockTime").and_then(|t| t.as_i64()),
+                err: item.get("err").filter(|v| !v.is_null()).cloned(),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn get_sol_and_usdc_balances(&self, address: &str) -> Result<(u64, u64), RpcError> {
+        let owner = janus_core::SolanaPubkey::parse(address)
+            .map_err(|_| RpcError::ParseError(format!("invalid wallet pubkey '{address}'")))?;
+        let usdc_mint = janus_core::SolanaPubkey::parse("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+            .map_err(|e| RpcError::ParseError(e.to_string()))?;
+        let tok_prog = janus_core::SolanaPubkey::parse(TOKEN_PROGRAM_ID)
+            .map_err(|e| RpcError::ParseError(e.to_string()))?;
+        let (usdc_ata, _) = crate::derive_ata(&owner, &usdc_mint, &tok_prog)
+            .map_err(|e| RpcError::ParseError(e.to_string()))?;
+
+        let sol_payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getBalance",
+            "params": [address, { "commitment": "confirmed" }]
+        });
+        let usdc_payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTokenAccountBalance",
+            "params": [usdc_ata.as_str(), { "commitment": "confirmed" }]
+        });
+
+        let (sol_res, usdc_res) = tokio::join!(
+            self.call_with_failover(&sol_payload),
+            self.call_with_failover(&usdc_payload),
+        );
+        let sol_lamports = sol_res?
+            .get("value")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let usdc_micro = match usdc_res {
+            Ok(v) => v
+                .get("value")
+                .and_then(|val| val.get("amount"))
+                .and_then(|a| a.as_str())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0),
+            Err(_) => 0,
+        };
+        Ok((sol_lamports, usdc_micro))
     }
 }
 
