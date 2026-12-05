@@ -25,6 +25,6 @@ pub use types::{
 };
 pub use viewing_key::{
     derive_viewing_key, encrypt_and_attest, unwrap_key_as_auditor, verify_and_decrypt,
-    wrap_key_for_auditor, AuditSessionPayload, AuditorWrappedKey, EncryptedViewingEnvelope,
-    ViewingKeyError, ViewingKeyScope, VIEWING_KEY_SCHEMA,
+    verify_envelope_attestation, wrap_key_for_auditor, AuditSessionPayload, AuditorWrappedKey,
+    EncryptedViewingEnvelope, ViewingKeyError, ViewingKeyScope, VIEWING_KEY_SCHEMA,
 };

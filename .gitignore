@@ -5,7 +5,14 @@
 
 # Rust / Cargo
 target/
+programs/*/target/
 **/*.rs.bk
+
+# SQLite / local state
+data/
+*.db
+*.db-*
+*.sqlite*
 
 # Node / Nuxt
 node_modules/

@@ -175,12 +175,12 @@ pub fn encrypt_and_attest(
     })
 }
 
-/// Verifies the Ed25519 attestation signature and decrypts the AEAD envelope.
-pub fn verify_and_decrypt(
+/// Cryptographically verifies the canonical AAD, SHA-256 commitment hash, and Ed25519
+/// attestation signature on an `EncryptedViewingEnvelope` WITHOUT needing the decryption key.
+pub fn verify_envelope_attestation(
     envelope: &EncryptedViewingEnvelope,
-    viewing_key: &[u8; 32],
     expected_attestor: Option<&SolanaPubkey>,
-) -> Result<AuditSessionPayload, ViewingKeyError> {
+) -> Result<[u8; 32], ViewingKeyError> {
     if let Some(expected) = expected_attestor {
         if &envelope.attestor_pubkey != expected {
             return Err(ViewingKeyError::InvalidSignature);
@@ -227,6 +227,30 @@ pub fn verify_and_decrypt(
         .map_err(|_| ViewingKeyError::InvalidSignature)?;
     vk.verify(&commitment, &sig)
         .map_err(|_| ViewingKeyError::InvalidSignature)?;
+
+    Ok(commitment)
+}
+
+/// Verifies the Ed25519 attestation signature and decrypts the AEAD envelope.
+pub fn verify_and_decrypt(
+    envelope: &EncryptedViewingEnvelope,
+    viewing_key: &[u8; 32],
+    expected_attestor: Option<&SolanaPubkey>,
+) -> Result<AuditSessionPayload, ViewingKeyError> {
+    verify_envelope_attestation(envelope, expected_attestor)?;
+
+    let nonce_vec = B64
+        .decode(&envelope.nonce_b64)
+        .map_err(|e| ViewingKeyError::MalformedEncoding(e.to_string()))?;
+    let nonce_bytes: [u8; 24] = nonce_vec
+        .try_into()
+        .map_err(|_| ViewingKeyError::MalformedEncoding("nonce must be 24 bytes".into()))?;
+    let aad = B64
+        .decode(&envelope.aad_b64)
+        .map_err(|e| ViewingKeyError::MalformedEncoding(e.to_string()))?;
+    let ciphertext = B64
+        .decode(&envelope.ciphertext_b64)
+        .map_err(|e| ViewingKeyError::MalformedEncoding(e.to_string()))?;
 
     let cipher = XChaCha20Poly1305::new(viewing_key.into());
     let plaintext = cipher
