@@ -522,9 +522,6 @@ export async function checkNoteAlreadySpent(opts: {
       opts.viewingKeyBytes,
       opts.noteScope,
     );
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(pendingNoteStorageKey(opts.note.ownerPubkey));
-    }
     return true;
   }
   return false;
@@ -996,9 +993,6 @@ export async function withdrawNoteFromPrivacyCash(opts: {
     opts.viewingKeyBytes,
     opts.noteScope ?? 'root',
   );
-  if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.removeItem(pendingNoteStorageKey(opts.note.ownerPubkey));
-  }
   return {
     signature: String(relayRes?.signature || ''),
     netUsdc: netMicro / 1_000_000,

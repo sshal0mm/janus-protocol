@@ -4,7 +4,7 @@
 
 **Trade real Solana liquidity. Leave zero link to your main wallet.**
 
-Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC across `115` Phoenix perpetual markets and World prediction markets with IP isolation and zero per-trade pop-ups, and withdraw with unlinkability enforced atomically on-chain by a `5,816 B` Pinocchio guard.
+Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC across `115` Phoenix perpetual markets and World prediction markets with IP isolation and zero per-trade pop-ups, and withdraw with unlinkability enforced atomically on-chain by Janus's own `5,816 B` Pinocchio guard.
 
 [**Live app**](https://janus.sshal0mm.dev) · [**Mainnet guard (`JANUsAZb…JBwf`)**](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf) · [**Measured evidence**](CLAIMS.md)
 
@@ -31,7 +31,7 @@ Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC acr
 
 ## The problem
 
-1. **Public wallets leak every strategy and stop.** Trading Phoenix perps or World prediction markets from your main wallet exposes your PnL, sizing, entries, and liquidation levels to copy-traders and predators.
+1. **Public wallets leak every strategy and stop.** Trading Phoenix perps or World prediction markets from your main wallet exposes your PnL, sizing, entries, and liquidation levels to copy-traders and trackers.
 2. **Encrypted-token pools have no real liquidity.** Phoenix Eternal and World only settle regular SPL USDC (`CASH` on World), so privacy wrappers trap traders inside empty custom markets.
 3. **DIY burner wallets still get clustered.** Funding a fresh key directly leaves a 1-hop transfer on Solscan; reusing SOL fee payers, creating ATAs, closing token accounts, or hitting venue APIs from the same browser leaks the link anyway.
 
@@ -58,7 +58,7 @@ flowchart LR
 ```
 
 1. **Derive a non-custodial Private Wallet with compulsory 2FA PIN.** One root wallet signature + a compulsory 6+ character Session PIN runs `210,000`-round `PBKDF2-SHA256` and `HKDF-SHA256` inside browser WebCrypto, domain-bound to `janus.sshal0mm.dev`. A phished wallet signature alone can never derive or drain your funds. Clear browser storage or switch machines, and the same signature + PIN recovers the exact wallet offline. Our server never receives a private key.
-2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Deliver right away** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks, live timing/amount correlation warnings, real V2 UTXO range decryption + batched `/api/privacy/nullifiers/check` RPC verification across the last 250 outputs, encrypted-only `XChaCha20-Poly1305` `localStorage` pending notes with zero plaintext fallback, and encrypted JSON backup export). If your wallet holds `$USDC` and `0.0000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
+2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16, `96`-bit MTU-safe output blindings keeping deposits `<= 1,199 B`) moves USDC into the pool with either **Deliver right away** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks, live timing/amount correlation warnings, real V2 UTXO range decryption + batched `/api/privacy/nullifiers/check` RPC verification across the last 250 outputs, pre-persisted `XChaCha20-Poly1305` `unconfirmed` notes with 120s blockhash-guarded dismiss/reconcile + zero plaintext fallback, and encrypted JSON backup export). If your wallet holds `$USDC` and `0.0000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.25 -> +0.004226 SOL` and `$0.75 -> +0.012008 SOL` verified on mainnet).
 3. **Trade real venues behind an IP proxy.** `janus-api` derives Ember wrap/unwrap and Phoenix deposit/withdraw PDAs natively in Rust, proxies Phoenix registration, isolated order/TP-SL builders, and World traffic so upstream venues never observe your IP alongside your Shield, serves `115` markets over gzip/WebSocket, and caches `2s` Solana blockhashes. Unsigned V0 transactions return to your browser to compile and sign locally with zero wallet pop-ups.
 4. **Cash out cleanly with forensic checks and encrypted audit trails.** Bring Phoenix collateral back to your wallet (`~0.19%` instant fee), then cash out either via **Private Cash Out** (through Privacy Cash with standard buckets, Hold-in-Pool $\Delta N$ timing separation, and canonical `recipientAta` verification) or **Send to Fresh Wallet** (screened against US Treasury OFAC SDN with `HTTP 403` across static transaction keys + `recipientAta`, blocked if returning to your root wallet, and guarded atomically on-chain). Export `XChaCha20-Poly1305` + `Ed25519` attested Viewing Keys (distinguishing `realized_pnl_usdc`, `unrealized_pnl_usdc`, and `fees_excluded`) anytime for compliance verification.
 
@@ -76,7 +76,7 @@ flowchart LR
 
 Software exit warnings alone can be defeated by a buggy UI or tampered transaction builder. **`janus-guard`** (`5,816` bytes compiled `no_std` Pinocchio SBF using `lazy_program_entrypoint!`, live on Solana mainnet at [`JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf`](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf), upgrade authority `JAnuSCo5…`) enforces both exit separation and viewing-key anchoring natively on Solana:
 
-- **`Tag 2: AssertExitUnlinkability` (`822 CU` live mainnet):** Prepended automatically to direct Shield SOL and USDC exits inside [`SessionModal.vue`](frontend/app/components/SessionModal.vue). The browser sends a fresh random 32-byte salt plus `SHA256(salt || rootPubkey)` and `SHA256(salt || rootUsdcAta)` (`98` bytes total, zero plaintext root bytes on-chain). `janus-guard` introspects `Sysvar1nstructions`, rejects CPI calls (`0x6004`), hashes every account key in sibling instructions via `sol_sha256`, and aborts atomically with `Custom(24577)` (`0x6001`) if any account matches your main wallet or its USDC ATA.
+- **`Tag 2: AssertExitUnlinkability` (`822 CU` SOL / `2,368 CU` USDC live mainnet):** Prepended automatically to direct Shield SOL and USDC exits inside [`SessionModal.vue`](frontend/app/components/SessionModal.vue). The browser sends a fresh random 32-byte salt plus `SHA256(salt || rootPubkey)` and `SHA256(salt || rootUsdcAta)` (`98` bytes total, zero plaintext root bytes on-chain). `janus-guard` introspects `Sysvar1nstructions`, rejects CPI calls (`0x6004`), hashes every account key in sibling instructions via `sol_sha256`, and aborts atomically with `Custom(24577)` (`0x6001`) if any account matches your main wallet or its USDC ATA.
 - **`Tag 1: AnchorReceipt` (`7,125 CU` live mainnet):** Wired into [`proof.vue`](frontend/app/pages/proof.vue) (`Anchor Receipt On-Chain (JANUSVK1)`), initializing an immutable `129`-byte (`JANUSVK1`) PDA recording a Viewing Key commitment hash, Privacy Cash association-set root, venue ID, slot, and timestamp with prefund-DoS protection (`Transfer + Allocate + Assign`).
 
 ## Live mainnet proof (`10 / 10` single-session E2E, Grade `A+`)
@@ -178,7 +178,7 @@ pnpm --dir frontend install && pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 
-`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`19/19` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`263.83 kB` / `97.86 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
+`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`23/23` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.50 kB` / `97.79 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
 
 ### Attributions
 
