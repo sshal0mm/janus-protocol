@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -25,8 +26,13 @@ const {
 const API_BASE = process.env.API_BASE || 'http://127.0.0.1:8080';
 const PHOENIX_PROGRAM = 'EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih';
 const EMBER_PROGRAM = 'EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy';
+const JANUS_GUARD_PROGRAM = 'JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf';
+const SYSVAR_INSTRUCTIONS = 'Sysvar1nstructions1111111111111111111111111';
 const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+const DEMO_ROOT = 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa';
+const DEMO_SHIELD = '2yJpvykzisFt2FbVPX54KSxwPswwgVytZhmBV6xrqAu1';
+const OFAC_SDN_SOL = '42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi';
 const MAX_TX_BYTES = 1232;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -553,6 +559,47 @@ async function runPredictionSuite(rpcUrl, venue, ownerPubkey) {
   return { ok: false, venue, error: 'No candidate succeeded', attempts };
 }
 
+function buildAssertExitUnlinkabilityIxNode(sessionPk, rootPk, salt) {
+  const usdcPk = new PublicKey(USDC_MINT);
+  const rootUsdcAta = getAssociatedTokenAddressSync(usdcPk, rootPk);
+  const h0 = crypto.createHash('sha256').update(Buffer.concat([salt, rootPk.toBuffer()])).digest();
+  const h1 = crypto.createHash('sha256').update(Buffer.concat([salt, rootUsdcAta.toBuffer()])).digest();
+  const data = Buffer.concat([Buffer.from([2]), salt, Buffer.from([2]), h0, h1]);
+  return new TransactionInstruction({
+    programId: new PublicKey(JANUS_GUARD_PROGRAM),
+    keys: [
+      { pubkey: sessionPk, isSigner: true, isWritable: false },
+      { pubkey: new PublicKey(SYSVAR_INSTRUCTIONS), isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+function buildAnchorReceiptIxNode(sessionPk, venueId = 1) {
+  const nonce = BigInt(Date.now());
+  const nonceBuf = Buffer.alloc(8);
+  nonceBuf.writeBigUInt64LE(nonce);
+  const guardPk = new PublicKey(JANUS_GUARD_PROGRAM);
+  const [receiptPda] = PublicKey.findProgramAddressSync(
+    [Buffer.from('janus_receipt'), sessionPk.toBuffer(), nonceBuf],
+    guardPk,
+  );
+  const commitment = crypto.createHash('sha256').update(Buffer.from(`janus-sim-${nonce}`)).digest();
+  const aspRoot = crypto.createHash('sha256').update(Buffer.from('janus-asp-root')).digest();
+  const issuedAtBuf = Buffer.alloc(8);
+  issuedAtBuf.writeBigInt64LE(BigInt(Math.floor(Date.now() / 1000)));
+  const data = Buffer.concat([Buffer.from([1]), nonceBuf, commitment, aspRoot, Buffer.from([venueId]), issuedAtBuf]);
+  return new TransactionInstruction({
+    programId: guardPk,
+    keys: [
+      { pubkey: sessionPk, isSigner: true, isWritable: true },
+      { pubkey: receiptPda, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
 async function runShieldExitSuite(rpcUrl, freshStandIn) {
   const randomDest = Keypair.generate().publicKey.toBase58();
   const [exitOk, exitBad, ctxRes] = await Promise.all([
@@ -574,22 +621,27 @@ async function runShieldExitSuite(rpcUrl, freshStandIn) {
   const cuPrice = ctxRes.json.cu_price_micro_lamports || 50_000;
   const fromPk = new PublicKey(freshStandIn);
   const toPk = new PublicKey(randomDest);
+  const distinctRootPk = Keypair.generate().publicKey;
   const usdcPk = new PublicKey(USDC_MINT);
 
-  const solIx = SystemProgram.transfer({
-    fromPubkey: fromPk,
-    toPubkey: toPk,
-    lamports: 10_000_000, // 0.01 SOL
-  });
-  const simSol = await simulateV0(rpcUrl, freshStandIn, bh, [solIx], 50_000, cuPrice);
+  const solIxs = [
+    buildAssertExitUnlinkabilityIxNode(fromPk, distinctRootPk, crypto.randomBytes(32)),
+    SystemProgram.transfer({
+      fromPubkey: fromPk,
+      toPubkey: toPk,
+      lamports: 10_000_000, // 0.01 SOL
+    }),
+  ];
+  const simSol = await simulateV0(rpcUrl, freshStandIn, bh, solIxs, 80_000, cuPrice);
 
   const fromAta = getAssociatedTokenAddressSync(usdcPk, fromPk);
   const toAta = getAssociatedTokenAddressSync(usdcPk, toPk);
   const usdcIxs = [
+    buildAssertExitUnlinkabilityIxNode(fromPk, distinctRootPk, crypto.randomBytes(32)),
     createAssociatedTokenAccountIdempotentInstruction(fromPk, toAta, toPk, usdcPk),
     createTransferInstruction(fromAta, toAta, fromPk, 5_000_000), // $5 USDC
   ];
-  const simUsdc = await simulateV0(rpcUrl, freshStandIn, bh, usdcIxs, 120_000, cuPrice);
+  const simUsdc = await simulateV0(rpcUrl, freshStandIn, bh, usdcIxs, 140_000, cuPrice);
 
   return {
     ok: exitOk.status === 200 && exitBad.status === 403 && simSol.ok && simUsdc.ok,
@@ -611,6 +663,101 @@ async function runShieldExitSuite(rpcUrl, freshStandIn) {
       fitsLimit: simUsdc.fitsLimit,
       keyLogs: pickKeyLogs(simUsdc.logs).slice(0, 6),
     },
+  };
+}
+
+async function runGuardAndSecuritySuite(rpcUrl, freshStandIn, healthJson) {
+  const ctxRes = await apiJson('/api/exec/context');
+  if (!ctxRes.ok || !ctxRes.json?.blockhash) {
+    throw new Error(`GET /api/exec/context failed: ${sanitizeMsg(JSON.stringify(ctxRes.json))}`);
+  }
+  const bh = ctxRes.json.blockhash;
+  const cuPrice = ctxRes.json.cu_price_micro_lamports || 50_000;
+  const fromPk = new PublicKey(freshStandIn);
+  const ofacPk = new PublicKey(OFAC_SDN_SOL);
+  const randPayer = Keypair.generate().publicKey;
+
+  const selfExitIxs = [
+    buildAssertExitUnlinkabilityIxNode(fromPk, fromPk, crypto.randomBytes(32)),
+    SystemProgram.transfer({ fromPubkey: fromPk, toPubkey: fromPk, lamports: 10_000_000 }),
+  ];
+  const anchorIxs = [buildAnchorReceiptIxNode(fromPk, 1)];
+  const ofacTxBuf = compileRawV0(
+    randPayer.toBase58(),
+    bh,
+    [SystemProgram.transfer({ fromPubkey: randPayer, toPubkey: ofacPk, lamports: 1_000 })],
+    50_000,
+    cuPrice,
+  );
+
+  const [simSelfExitAbort, simAnchorReceipt, execOfacRes, nullifierSysRes, walletSigsRes, auditDemoRes] =
+    await Promise.all([
+      simulateV0(rpcUrl, freshStandIn, bh, selfExitIxs, 80_000, cuPrice),
+      simulateV0(rpcUrl, freshStandIn, bh, anchorIxs, 100_000, cuPrice),
+      apiJson('/api/exec/send', {
+        method: 'POST',
+        body: JSON.stringify({ transaction: ofacTxBuf.toString('base64') }),
+      }),
+      apiJson('/api/privacy/nullifiers/check', {
+        method: 'POST',
+        body: JSON.stringify({ pdas: [SystemProgram.programId.toBase58()] }),
+      }),
+      apiJson(`/api/wallet/signatures?wallet=${DEMO_ROOT}&limit=5`),
+      apiJson('/api/audit/unlinkability', {
+        method: 'POST',
+        body: JSON.stringify({ root_wallet: DEMO_ROOT, session_wallet: DEMO_SHIELD }),
+      }),
+    ]);
+
+  const selfExitAborted0x6001 =
+    !simSelfExitAbort.ok &&
+    Array.isArray(simSelfExitAbort.err?.InstructionError) &&
+    simSelfExitAbort.err.InstructionError[1]?.Custom === 24577;
+
+  const ofacSyncCount = Array.isArray(healthJson?.ofac_sync_history) ? healthJson.ofac_sync_history.length : 0;
+  const nullifierSystemSpent = nullifierSysRes.json?.spent?.[0];
+  const walletSigCount = Array.isArray(walletSigsRes.json?.signatures) ? walletSigsRes.json.signatures.length : 0;
+  const auditGrade = auditDemoRes.json?.grade ?? null;
+  const auditTruncated = auditDemoRes.json?.truncated ?? null;
+
+  const ok =
+    selfExitAborted0x6001 &&
+    simAnchorReceipt.ok &&
+    ofacSyncCount > 0 &&
+    execOfacRes.status === 403 &&
+    nullifierSysRes.status === 200 &&
+    nullifierSystemSpent === false &&
+    walletSigsRes.status === 200 &&
+    walletSigCount > 0 &&
+    auditDemoRes.status === 200 &&
+    auditGrade === 'A+' &&
+    auditTruncated === false;
+
+  return {
+    ok,
+    guard_tag2_self_exit_abort: {
+      ok: selfExitAborted0x6001,
+      err: simSelfExitAbort.err,
+      unitsConsumed: simSelfExitAbort.unitsConsumed,
+      bytes: simSelfExitAbort.bytes,
+    },
+    guard_tag1_anchor_receipt_sim: {
+      ok: simAnchorReceipt.ok,
+      err: simAnchorReceipt.err,
+      unitsConsumed: simAnchorReceipt.unitsConsumed,
+      bytes: simAnchorReceipt.bytes,
+      fitsLimit: simAnchorReceipt.fitsLimit,
+      keyLogs: pickKeyLogs(simAnchorReceipt.logs).slice(0, 6),
+    },
+    health_ofac_sync_count: ofacSyncCount,
+    exec_send_ofac_index1_http: execOfacRes.status,
+    nullifier_system_program_http: nullifierSysRes.status,
+    nullifier_system_program_spent: nullifierSystemSpent,
+    wallet_signatures_http: walletSigsRes.status,
+    wallet_signatures_count: walletSigCount,
+    audit_demo_http: auditDemoRes.status,
+    audit_demo_grade: auditGrade,
+    audit_demo_truncated: auditTruncated,
   };
 }
 
@@ -641,13 +788,14 @@ async function main() {
     findRegisteredPhoenixTraders(env.SOLANA_RPC_URL),
   ]);
 
-  const [phoenix, jupPred, worldPred, shieldExit] = await Promise.all([
+  const [phoenix, jupPred, worldPred, shieldExit, guardAndSecurity] = await Promise.all([
     isolate('phoenix_perps', () => runPhoenixSuite(env.SOLANA_RPC_URL, freshStandIn, regTraders)),
     jupEnabled
       ? isolate('jupiter_prediction', () => runPredictionSuite(env.SOLANA_RPC_URL, 'jupiter_prediction', freshStandIn))
       : Promise.resolve({ ok: true, skipped: true, venue: 'jupiter_prediction', reason: 'Disabled (World-only mode)' }),
     isolate('world_prediction', () => runPredictionSuite(env.SOLANA_RPC_URL, 'world', freshStandIn)),
     isolate('shield_exits', () => runShieldExitSuite(env.SOLANA_RPC_URL, freshStandIn)),
+    isolate('guard_and_security', () => runGuardAndSecuritySuite(env.SOLANA_RPC_URL, freshStandIn, health.json)),
   ]);
 
   const report = {
@@ -667,11 +815,12 @@ async function main() {
     jupiter_prediction: jupPred,
     world_prediction: worldPred,
     shield_exits_and_compliance: shieldExit,
+    janus_guard_and_security: guardAndSecurity,
   };
 
   console.log(JSON.stringify(report, null, 2));
 
-  if (!(phoenix.ok && jupPred.ok && worldPred.ok && shieldExit.ok)) {
+  if (!(phoenix.ok && jupPred.ok && worldPred.ok && shieldExit.ok && guardAndSecurity.ok)) {
     process.exitCode = 1;
   }
 }

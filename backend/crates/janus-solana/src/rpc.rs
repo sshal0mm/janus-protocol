@@ -126,6 +126,14 @@ pub trait SolanaClusterRpc: Send + Sync {
         Ok(out)
     }
 
+    async fn get_multiple_accounts_owned_by(
+        &self,
+        addresses: &[String],
+        _expected_owner: &str,
+    ) -> Result<Vec<bool>, RpcError> {
+        self.get_multiple_accounts_exists(addresses).await
+    }
+
     async fn simulate_transaction_base64(
         &self,
         tx_base64: &str,
@@ -346,31 +354,20 @@ impl SolanaClusterRpc for HttpSolanaRpcPool {
     }
 
     async fn get_multiple_accounts_exists(&self, addresses: &[String]) -> Result<Vec<bool>, RpcError> {
-        if addresses.is_empty() {
-            return Ok(vec![]);
-        }
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "getMultipleAccounts",
-            "params": [
-                addresses,
-                { "encoding": "base64", "commitment": "confirmed" }
-            ]
-        });
-        let result = self.call_with_failover(&payload).await?;
-        let arr = result
-            .get("value")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| RpcError::ParseError("missing getMultipleAccounts value array".into()))?;
-        if arr.len() != addresses.len() {
-            return Err(RpcError::ParseError(format!(
-                "getMultipleAccounts returned {} entries for {} addresses",
-                arr.len(),
-                addresses.len()
-            )));
-        }
+        let arr = fetch_multiple_accounts_values(self, addresses).await?;
         Ok(arr.iter().map(|v| !v.is_null()).collect())
+    }
+
+    async fn get_multiple_accounts_owned_by(
+        &self,
+        addresses: &[String],
+        expected_owner: &str,
+    ) -> Result<Vec<bool>, RpcError> {
+        let arr = fetch_multiple_accounts_values(self, addresses).await?;
+        Ok(arr
+            .iter()
+            .map(|v| v.get("owner").and_then(|o| o.as_str()) == Some(expected_owner))
+            .collect())
     }
 
     async fn simulate_transaction_base64(
@@ -511,6 +508,37 @@ impl SolanaClusterRpc for HttpSolanaRpcPool {
         };
         Ok((sol_lamports, usdc_micro))
     }
+}
+
+async fn fetch_multiple_accounts_values(
+    pool: &HttpSolanaRpcPool,
+    addresses: &[String],
+) -> Result<Vec<Value>, RpcError> {
+    if addresses.is_empty() {
+        return Ok(vec![]);
+    }
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "getMultipleAccounts",
+        "params": [
+            addresses,
+            { "encoding": "base64", "commitment": "confirmed" }
+        ]
+    });
+    let result = pool.call_with_failover(&payload).await?;
+    let arr = result
+        .get("value")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| RpcError::ParseError("missing getMultipleAccounts value array".into()))?;
+    if arr.len() != addresses.len() {
+        return Err(RpcError::ParseError(format!(
+            "getMultipleAccounts returned {} entries for {} addresses",
+            arr.len(),
+            addresses.len()
+        )));
+    }
+    Ok(arr.clone())
 }
 
 fn extract_pubkeys(arr: Option<&Vec<Value>>) -> Vec<String> {

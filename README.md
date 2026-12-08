@@ -37,7 +37,7 @@ Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC acr
 
 ## Try it in 60 seconds (no wallet, $0)
 
-1. Open [janus.sshal0mm.dev](https://janus.sshal0mm.dev), click **Start Trading**, and pick **Try Judge Demo ($0 · Simulated)**. Janus derives a real browser Shield (`PBKDF2` + `HKDF`) and seeds `$250.00` simulated USDC and `0.05` SOL.
+1. Open [janus.sshal0mm.dev](https://janus.sshal0mm.dev), click **Start Trading**, and pick **Try Instant Demo ($0 · No Wallet)**. Janus derives a real browser Private Wallet (1-click unlock or optional 2FA PIN) and seeds `$250.00` simulated USDC and `0.05` SOL.
 2. Visit [`/perps/SOL`](https://janus.sshal0mm.dev/perps/SOL) (or any of `115` live Phoenix markets) and open an isolated long or short with on-chain TP/SL.
 3. Visit [`/predictions`](https://janus.sshal0mm.dev/predictions), inspect live World orderbooks, and place a simulated YES/NO fill.
 4. Open [`/portfolio`](https://janus.sshal0mm.dev/portfolio) to manage positions and pull Phoenix collateral back to your Shield (`Move to Shield`).
@@ -57,10 +57,10 @@ flowchart LR
     JG["Pinocchio Guard (5,816 B Live Mainnet)"] -->|"Enforces Non-Root Exit + Receipt PDA"| S
 ```
 
-1. **Derive a non-custodial Shield in memory.** One root wallet signature + a Session PIN runs `210,000`-round `PBKDF2-SHA256` and `HKDF-SHA256` inside browser WebCrypto, domain-bound to `janus.sshal0mm.dev`. Clear browser storage or switch machines, and the same signature + PIN recovers the exact Shield offline. Our server never receives a private key.
-2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Auto-deliver** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks, real V2 UTXO range decryption + batched `/api/privacy/nullifiers/check` RPC verification, `XChaCha20-Poly1305` encrypted `localStorage` pending notes, and encrypted JSON backup export). If your Shield holds `$USDC` and `0.000000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
+1. **Unlock a non-custodial Private Wallet in 1 click (optional 2FA PIN).** One root wallet signature derives your browser Private Wallet via domain-bound `HKDF-SHA256` (`janus.sshal0mm.dev`), with an optional `210,000`-round `PBKDF2-SHA256` PIN lock for extra 2FA. Clear browser storage or switch machines, and the same signature (+ optional PIN) recovers the exact address offline. Our server never receives a private key.
+2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Deliver right away** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks, live timing/amount correlation warnings, real V2 UTXO range decryption + batched `/api/privacy/nullifiers/check` RPC verification across the last 250 outputs, `XChaCha20-Poly1305` encrypted `localStorage` pending notes, and encrypted JSON backup export). If your wallet holds `$USDC` and `0.0000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
 3. **Trade real venues behind an IP proxy.** `janus-api` derives Ember wrap/unwrap and Phoenix deposit/withdraw PDAs natively in Rust, proxies Phoenix registration, isolated order/TP-SL builders, and World traffic so upstream venues never observe your IP alongside your Shield, serves `115` markets over gzip/WebSocket, and caches `2s` Solana blockhashes. Unsigned V0 transactions return to your browser to compile and sign locally with zero wallet pop-ups.
-4. **Exit cleanly with forensic checks and encrypted audit trails.** Unwind perp margin back to Shield USDC (`Move to Shield`, `~0.19%` instant Ember unwrap fee), then sweep out either **Private via Privacy Cash** (with standard denomination buckets + **Hold in Pool** $\Delta N$ timing separation or optional immediate auto-deliver) or **Fresh Address** (screened against US Treasury OFAC SDN with `HTTP 403` across all static transaction keys, blocked if returning to your root wallet, and guarded atomically on-chain). Export `XChaCha20-Poly1305` + `Ed25519` attested Viewing Keys (including real on-chain Shield signatures and open Phoenix PnL) anytime for compliance verification.
+4. **Cash out cleanly with forensic checks and encrypted audit trails.** Bring Phoenix collateral back to your wallet (`~0.19%` instant fee), then cash out either via **Private Cash Out** (through Privacy Cash with standard buckets, Hold-in-Pool $\Delta N$ timing separation, and canonical `recipientAta` verification) or **Send to Fresh Wallet** (screened against US Treasury OFAC SDN with `HTTP 403` across static transaction keys + `recipientAta`, blocked if returning to your root wallet, and guarded atomically on-chain). Export `XChaCha20-Poly1305` + `Ed25519` attested Viewing Keys (distinguishing `realized_pnl_usdc`, `unrealized_pnl_usdc`, and `fees_excluded`) anytime for compliance verification.
 
 ### Repository map
 
@@ -131,7 +131,7 @@ All `19` mainnet transactions below confirmed with `err: null` between **Dec 6 a
 | 2 | Guarded Shield SOL exit (`Tag 2`, `0.001 SOL` -> `HpUxbW…`) | Slot `478776234`, `err: null` | `822` guard (`1,272` total) | [`YEeXzPCb…QBQG3u3Lrn`](https://solscan.io/tx/YEeXzPCbEVm4CWp9DCMzAi3K76eBGeHrLktaGW57P2bctRnfb3PTa1hF3uPxzzzPrzGSVhmQ8qgtjQBQG3u3Lrn) |
 | 3 | Viewing Key `AnchorReceipt` PDA (`Tag 1`, `129 B` `JANUSVK1`) | Slot `478776249`, `err: null` | `7,125` guard (`7,425` total) | [`3M2TDtaT…LynHuLYSoK`](https://solscan.io/tx/3M2TDtaTa8yb3ZnpzqdtyTjeZGGyvDJmqjTxS8kW9wiXt6MDU41edJ67JVMVF7sRzwVekc8999ydFbLynHuLYSoK) |
 | - | `simulateTransaction` illegal root self-exit (`Tag 2`) | Aborts atomically | `711` guard (`861` total) | `Custom(24577)` (`0x6001`) |
-| - | `node scripts/mainnet_sim_e2e.mjs` (World-only mode) | All enabled flows PASS (`Phoenix 4/4`, `World`, `Shield exits`; `0` exit) | `450` - `426,613` CU | Live Helius `simulateTransaction` |
+| - | `API_BASE=https://janus.sshal0mm.dev node scripts/mainnet_sim_e2e.mjs` (World-only mode) | All enabled flows PASS (`Phoenix 4/4`, `World`, Guarded exits, `Tag 1/2`, live security probes; `0` exit) | `861` - `369,631` CU | Live Helius `simulateTransaction` |
 
 Full tx breakdown, compute-unit benchmarks, and fee schedules are documented in [`CLAIMS.md`](CLAIMS.md).
 
@@ -166,7 +166,7 @@ pnpm --dir frontend install && pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 
-`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`35 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`16/16` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.33 kB` / `97.74 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
+`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`17/17` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.47 kB` / `97.79 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
 
 ### Attributions
 

@@ -18,7 +18,7 @@ use janus_core::{
     SanctionsRegistry, Side, SolanaPubkey, VenueQuote,
 };
 use janus_solana::{
-    HttpSolanaRpcPool, SolanaClusterRpc, SolanaRpcConfig, SOL_CUSTODY_PUBKEY,
+    find_program_address, HttpSolanaRpcPool, SolanaClusterRpc, SolanaRpcConfig, SOL_CUSTODY_PUBKEY,
 };
 use janus_venues::{
     fetch_perp_candles, BuildPredictionOrderReq, DecreasePositionRequest, ExecutePerpsTxRequest,
@@ -687,6 +687,8 @@ async fn privacy_utxo_check(
     Ok(Json(data))
 }
 
+const PRIVACY_CASH_PROGRAM_ID: &str = "9fhQBbumKEFuXtMBDw8AaQyAjCorLGJQiS3skWZdQyQD";
+
 #[derive(Deserialize)]
 struct NullifierCheckReq {
     pdas: Vec<String>,
@@ -707,7 +709,7 @@ async fn privacy_nullifiers_check(
     }
     let spent = st
         .rpc
-        .get_multiple_accounts_exists(&parsed)
+        .get_multiple_accounts_owned_by(&parsed, PRIVACY_CASH_PROGRAM_ID)
         .await
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "rpc_error", e.to_string()))?;
     Ok(Json(json!({ "spent": spent })))
@@ -821,16 +823,75 @@ async fn privacy_relay_deposit(
     Ok(Json(data))
 }
 
+const SPL_TOKEN_PROGRAM_ADDR: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const ASSOCIATED_TOKEN_PROGRAM_ADDR: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+
 async fn privacy_relay_withdraw(
     State(st): State<AppState>,
     Json(req): Json<RelayBody>,
 ) -> Result<Json<Value>, ApiError> {
     let candidates = extract_payload_pubkeys(
         &req.payload,
-        &["recipient", "destination", "owner", "publicKey", "wallet"],
+        &[
+            "recipient",
+            "recipientAta",
+            "recipient_ata",
+            "destination",
+            "owner",
+            "publicKey",
+            "wallet",
+            "feeRecipientAccount",
+            "feeRecipientTokenAccount",
+        ],
     );
     let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
     assert_not_sanctioned(&st, &refs).await?;
+    if req.is_spl {
+        let recipient_str = req
+            .payload
+            .get("recipient")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let recipient_ata_str = req
+            .payload
+            .get("recipientAta")
+            .or_else(|| req.payload.get("recipient_ata"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(recipient_s), Some(ata_s)) = (recipient_str, recipient_ata_str) {
+            let mint_s = req
+                .payload
+                .get("mintAddress")
+                .or_else(|| req.payload.get("mint_address"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(USDC_MINT_ADDR);
+            let recipient_pk = SolanaPubkey::parse(recipient_s)
+                .map_err(|_| ApiError::bad_request("invalid_pubkey", "Invalid recipient Solana pubkey"))?;
+            let provided_ata = SolanaPubkey::parse(ata_s)
+                .map_err(|_| ApiError::bad_request("invalid_recipient_ata", "Invalid recipientAta Solana pubkey"))?;
+            let mint_pk = SolanaPubkey::parse(mint_s)
+                .map_err(|_| ApiError::bad_request("invalid_pubkey", "Invalid mintAddress Solana pubkey"))?;
+            let token_prog = SolanaPubkey::parse(SPL_TOKEN_PROGRAM_ADDR)
+                .map_err(|_| ApiError::internal("Invalid SPL token program ID"))?;
+            let ata_prog = SolanaPubkey::parse(ASSOCIATED_TOKEN_PROGRAM_ADDR)
+                .map_err(|_| ApiError::internal("Invalid ATA program ID"))?;
+            let (expected_ata, _) = find_program_address(
+                &[recipient_pk.as_bytes(), token_prog.as_bytes(), mint_pk.as_bytes()],
+                ata_prog.as_bytes(),
+            )
+            .map_err(|e| ApiError::internal(format!("ATA PDA derivation failed: {e}")))?;
+            if provided_ata != expected_ata {
+                return Err(ApiError::bad_request(
+                    "invalid_recipient_ata",
+                    "recipientAta does not match the canonical ATA for recipient and mintAddress",
+                ));
+            }
+        }
+    }
     let data = st
         .privacy_proxy
         .relay_withdraw(req.is_spl, &req.payload)
@@ -2185,7 +2246,10 @@ async fn phoenix_register_build(State(st): State<AppState>, Json(b): Json<Author
 
 async fn phoenix_register_send(State(st): State<AppState>, Json(b): Json<SignedTxBody>) -> Result<Json<Value>, ApiError> {
     let authority = b.authority.ok_or_else(|| ApiError::bad_request("bad_order", "authority required"))?;
-    assert_not_sanctioned(&st, &[&authority]).await?;
+    let mut check = vec![authority.clone()];
+    check.extend(extract_tx_static_accounts_from_base64(&b.transaction));
+    let refs: Vec<&str> = check.iter().map(String::as_str).collect();
+    assert_not_sanctioned(&st, &refs).await?;
     Ok(Json(st.exec.send_register(&authority, &b.transaction).await?))
 }
 

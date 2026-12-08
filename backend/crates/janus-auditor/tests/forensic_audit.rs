@@ -30,6 +30,23 @@ impl SolanaClusterRpc for MockClusterRpc {
             .collect())
     }
 
+    async fn get_signatures_for_address_before(
+        &self,
+        address: &str,
+        limit: usize,
+        before: Option<&str>,
+    ) -> Result<Vec<SigInfo>, RpcError> {
+        let all = self.sigs.get(address).cloned().unwrap_or_default();
+        let start = match before {
+            Some(cursor) => match all.iter().position(|s| s.signature == cursor) {
+                Some(pos) => pos + 1,
+                None => return Ok(Vec::new()),
+            },
+            None => 0,
+        };
+        Ok(all.into_iter().skip(start).take(limit).collect())
+    }
+
     async fn get_transaction_v1(&self, signature: &str) -> Result<ParsedTransactionV1, RpcError> {
         self.txs
             .get(signature)
@@ -449,4 +466,24 @@ async fn dex_swap_amm_pools_do_not_truncate_while_private_fee_payer_still_caught
         assert_eq!(rep.grade, "F");
         assert!(rep.vectors_triggered.contains(&ForensicLeakVector::SharedPrivateFeePayer));
     }
+}
+
+#[tokio::test]
+async fn busy_shield_exceeding_page_cap_sets_truncated_and_downgrades_from_a_plus() {
+    let root = "42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi";
+    let session = "Fc1EwQUZyTEagaDvA1utHXCcZNyG1x2PLt2DfNu1cJdH";
+    let mut sigs = HashMap::new();
+    let mut txs = HashMap::new();
+    for i in 0..105 {
+        let sig = format!("BusySig{i:03}");
+        add_sig(&mut sigs, session, &sig);
+        txs.insert(sig.clone(), empty_tx(&sig, session));
+    }
+
+    let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 25)
+        .await
+        .unwrap();
+    assert!(!rep.linked);
+    assert!(rep.truncated);
+    assert_eq!(rep.grade, "B (partial)");
 }

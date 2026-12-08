@@ -17,29 +17,32 @@ Every measurement below comes directly from running production endpoints, Solana
 
 ---
 
-## 2. Live Mainnet Simulation Suite (`node scripts/mainnet_sim_e2e.mjs`, Dec 6, 2026)
+## 2. Live Mainnet Simulation Suite (`node scripts/mainnet_sim_e2e.mjs`, Dec 8, 2026)
 
-All seven flows below were built end-to-end by `janus-api`, serialized in exact browser `VersionedTransaction` wire format, and executed against live Solana mainnet accounts via Helius `simulateTransaction` (`sigVerify: false`, `replaceRecentBlockhash: true`, `$0.00` spent):
+All live suites below are built by production `https://janus.sshal0mm.dev`, serialized in exact browser `VersionedTransaction` wire format, and executed against live Solana mainnet accounts via Helius `simulateTransaction` (`sigVerify: false`, `replaceRecentBlockhash: true`, `$0.00` spent; exact CU and byte counts vary slightly per run based on dynamically discovered live mainnet stand-in accounts, market orderbooks, and position-slot reallocation):
 
 - **Fresh Shield Registration (`32` positions) + Native Ember Deposit (`$20`) + Instant Withdraw (`$10`):**
-  - Unregistered EOA stand-in (`71mU…LJz9`) → `err: null`, **`101,568 CU`**, **`1,147 / 1,232 B`**.
+  - Unregistered EOA stand-in (`71mU…LJz9`) → `err: null`, **`102,030 CU`**, **`1,147 / 1,232 B`**.
   - Verified logs: `Trader registered successfully with 32 max positions`, capability toggles enabled (`PlaceLimitOrder`, `PlaceMarketOrder`, `RiskReducingTrade`).
-- **Phoenix Eternal Isolated Market Long (`SOL`, `$10` margin):**
-  - Registered retail trader (`67R4…Hzs7`, `0.17 SOL` @ `$57.40`) → `err: null`, **`561,409 CU`**, **`722 / 1,232 B`**.
-  - Verified logs: `ReallocTrader`, `Synced fee tier for child trader`, `Transfer Collateral`, `after settle funding`.
+- **Phoenix Eternal Isolated Market Long (`ETH`, `0.007 ETH` @ `$1,453`):**
+  - Registered retail trader (`96GL…PDEZ`, `$23.95` collateral) → `err: null`, **`225,878 CU`**, **`750 / 1,232 B`**.
+  - Verified logs: `RegisterTrader`, `ReallocTrader` (`size: 280 -> 320, capacity: 1 -> 2`).
 - **Phoenix Eternal Isolated Market Long + Atomic On-Chain TP & SL:**
-  - `0.17 SOL` (`TP $66.01`, `SL $51.66` with `2%` IOC execution buffer) → `err: null`, **`622,796 CU`**, **`856 / 1,232 B`**.
+  - `0.007 ETH` (`TP $1,670.95`, `SL $1,307.70` with `2%` IOC execution buffer) → `err: null`, **`233,116 CU`**, **`884 / 1,232 B`**.
 - **Phoenix Eternal Native Withdraw + Instant Ember Unwrap (`$5.00 USDC`):**
-  - Registered retail trader (`67R4…Hzs7`) → `err: null`, **`350,581 CU`**, **`890 / 1,232 B`**.
+  - Registered retail trader (`96GL…PDEZ`) → `err: null`, **`55,093 CU`**, **`890 / 1,232 B`**.
   - Verified logs: `Withdraw request processed successfully: 5000000`, `Transferring 5000000 tokens from global vault`.
-- **Jupiter Prediction YES Buy (`POLY-1339768`, `$6.00`):**
-  - → `err: null`, **`98,084 CU`**, **`855 / 1,232 B`**, logs: `CreateIdempotent`, `Instruction: RouteV2`.
-- **World Prediction YES Buy (`WXLIG-26DEC061515RMADABIL-ABIL`, `$2.00`):**
-  - → `err: null`, **`471,317 CU`**, **`1,133 / 1,232 B`**, logs: `Instruction: Swap`, `Initialize the associated token account`.
-- **Shield Compliance Refusal + Unlinkable SOL / SPL USDC Exits:**
+- **Jupiter Prediction YES Buy:**
+  - `ok: true, skipped: true` (`Disabled (World-only mode)` when `WORLD_API_KEY` is active; earlier Dec 6 non-US simulation measured `POLY-1339768` at `98,084 CU`, `855 / 1,232 B`).
+- **World Prediction YES Buy (`WXUCL-26DEC082000PSAIAVIL-AVIL`, `$2.00`):**
+  - → `err: null`, **`369,631 CU`**, **`768 / 1,232 B`**, logs: `Instruction: Swap`, `Initialize the associated token account`.
+- **`janus-guard` Protected Shield Exits, Compliance & Live Security Endpoints:**
   - `POST /api/compliance/exit-check`: `HTTP 200` for distinct exit addresses, **`HTTP 403`** refused on direct exit back to source wallet.
-  - `0.01 SOL` transfer → `err: null`, **`450 CU`**, **`269 / 1,232 B`**.
-  - `$5.00 USDC` transfer + idempotent ATA creation → `err: null`, **`15,394 CU`**, **`437 / 1,232 B`**.
+  - `0.01 SOL` exit + `janus-guard` `Tag 2` (`AssertExitUnlinkability`) → `err: null`, **`1,272 CU`**, **`436 / 1,232 B`** (`Program JANU…JBwf success`).
+  - `$5.00 USDC` exit + idempotent ATA + `janus-guard` `Tag 2` → `err: null`, **`16,262 CU`**, **`604 / 1,232 B`** (`Program JANU…JBwf success`).
+  - Illegal self-exit back to root with `Tag 2` → atomically aborts `Custom(24577)` (`0x6001`) at **`861 CU`**, **`404 / 1,232 B`**.
+  - `Tag 1` (`AnchorReceipt`) `JANUSVK1` PDA init → `err: null`, **`5,925 CU`**, **`372 / 1,232 B`** (`Program JANU…JBwf success`).
+  - Live production API checks: `GET /api/health` (`ofac_sync_history`: `1`), `POST /api/exec/send` index-1 OFAC (`HTTP 403`), `POST /api/privacy/nullifiers/check` on `11111111111111111111111111111111` (`HTTP 200`, `spent: [false]`), `GET /api/wallet/signatures` (`HTTP 200`, `5` sigs), `POST /api/audit/unlinkability` on Demo Root `JAnuSCo5…` / Shield `2yJpvy…` (`HTTP 200`, `Grade A+`, `truncated: false`).
 
 *(Live production runs World-only prediction markets by default because Jupiter Prediction's `POLY-*` flow blocks US server IPs with `unsupported_region`; `JUPITER_PREDICTION_ENABLED=true` re-enables the optional adapter on non-US hosts. All enabled live production flows — Phoenix 4/4, World, and Shield exits — pass `err: null` on `node scripts/mainnet_sim_e2e.mjs`. Live user-signed Phoenix Eternal Perps + 1-click Gas Swap + Privacy Cash + World buy/sell + Shield exit + `janus-guard` deploy/exit/PDA mainnet receipts (`19` total txs) are recorded in Section 5 below.)*
 
@@ -52,8 +55,8 @@ All seven flows below were built end-to-end by `janus-api`, serialized in exact 
 | **Pinocchio SBF Binary (`janus_guard.so`)** | **`5,816` bytes** (`no_std`, `opt-level = "z"`, fat LTO, `strip`, `0.03126 SOL` locked rent at `5,080` lamports/byte) | `cargo-build-sbf --manifest-path programs/janus-guard/Cargo.toml` |
 | **Pinocchio `LiteSVM 0.18.3` Suite** | `AssertExitUnlinkability` (salted SHA-256 `sol_sha256`, zero plaintext root on-chain): **`848 CU`** (`0x6001` root/ATA revert); `AnchorReceipt`: **`7,123 CU`** (`8,623 CU` prefunded DoS recovery); **`7 / 7` passing** | `cargo test --manifest-path programs/janus-guard-tests/Cargo.toml -- --nocapture` |
 | **Browser Groth16 Proving (`transaction2.wasm`)** | **`2,474 ms`** live inside Chromium WebWorker (`7` bn128 public signals); Node CLI: **`2,770 ms`** prove / **`9 ms`** verify | Browser `Shield` flow & `node scripts/spike_gate.mjs` |
-| **Rust Workspace (`5` crates)** | **`35 passed, 0 failed, 1 ignored`** (`janus-api` 14 incl. Ember/Phoenix PDA, Privacy Cash ALT/nullifier routes, `451` region mapping, & OFAC builder blocks; `auditor` 7, `core` 5, `solana` 3 + 1 live `#[ignore]`, `venues` 6) | `cargo test --workspace` |
-| **Frontend Test, Typecheck & Bundle** | **`16 / 16` Vitest specs** (HKDF parity + Privacy Cash V2 browser engine/Borsh/Groth16 serialization + multi-note persistence + encrypted `localStorage` note storage + `XChaCha20-Poly1305` encrypted split backups & `Ed25519` + `janus-guard` Tag 1 & Tag 2 builders), `nuxt typecheck` **`0` errors**, entry chunk **`264.33 kB`** (`97.74 kB` gzip) | `pnpm --dir frontend test && pnpm --dir frontend typecheck && pnpm --dir frontend build` |
+| **Rust Workspace (`5` crates)** | **`36 passed, 0 failed, 1 ignored`** (`janus-api` 14 incl. Ember/Phoenix PDA, Privacy Cash ALT/nullifier routes, `451` region mapping, `phoenix_register_send` static-tx OFAC screen, & canonical `recipientAta` + OFAC withdrawal enforcement; `auditor` 8, `core` 5, `solana` 3 + 1 live `#[ignore]`, `venues` 6) | `cargo test --workspace` |
+| **Frontend Test, Typecheck & Bundle** | **`17 / 17` Vitest specs** (1-click instant unlock + 2FA PIN HKDF parity + Privacy Cash V2 browser engine/Borsh/Groth16 serialization + multi-note persistence + encrypted `localStorage` note storage + `XChaCha20-Poly1305` encrypted split backups & `Ed25519` + `janus-guard` Tag 1 & Tag 2 builders), `nuxt typecheck` **`0` errors**, entry chunk **`264.47 kB`** (`97.79 kB` gzip) | `pnpm --dir frontend test && pnpm --dir frontend typecheck && pnpm --dir frontend build` |
 | **Refusal & Gate Checks (`:18080`)** | Real OFAC SOL `42RL...yoHi` → **`403`**, root exit → **`403`**, `< $5.00` Jupiter buy → **`400`**, oracle `>3.0%` split → **`409`** | `./scripts/verify_proof_pack.sh` |
 | **Privacy Cash Mainnet Pools** | SOL tree `nextIndex = 917,630+`, USDC tree `nextIndex = 109,776+`, CORS `OPTIONS 204` / `GET 200` | `GET /api/privacy/telemetry` |
 
@@ -67,11 +70,11 @@ All seven flows below were built end-to-end by `janus-api`, serialized in exact 
   - **Jupiter Ultra (`api.jup.ag/ultra/v1`):** Powers Janus's 1-click gasless `USDC -> SOL` Shield gas refill (`POST /api/shield/gas-swap/order` & `/execute`, `$0.25` UI minimum, works at `0.000000 SOL` using sponsored/gasless execution; measured live on mainnet at slot `478577256`: `$0.75 USDC -> +0.012008 SOL`, `~0.02%` fee).
   - **World (`world.xyz`):** Primary live prediction venue (`$1.00` UI minimum across Sports, Crypto, Economics, Weather, Finance, and Politics); uses `CASH` settlement via partial-signing and `lander.world.xyz`, with `~0.0016 SOL` buy / `~0.0030 SOL` 2-ATA swap rent on DFlow sells. (Optional `JupiterPredictionAdapter` remains disabled when `WORLD_API_KEY` is active unless `JUPITER_PREDICTION_ENABLED=true` is set on a non-US host.)
 - **Cryptographic vs. Operational Boundaries:**
-  - **Non-custodial Shield:** Derived purely in browser WebCrypto from root wallet `signMessage` + Session PIN; backend receives zero private keys (requires wallet software `signMessage`).
+  - **Non-custodial Private Wallet:** Derived purely in browser WebCrypto from root wallet `signMessage` (1-click instant unlock via `HKDF-SHA256`, or optional `210k`-round `PBKDF2` PIN lock for 2FA); backend receives zero private keys (requires wallet software `signMessage`).
   - **Privacy Cash Pools:** Groth16 enforces `extDataHash`, nullifiers, and balance conservation on-chain (`9fhQBbum...`); Privacy Cash remains upgradeable via Squads `AWexibG...`. Once inside plaintext venues, order amounts are public at the venue level (isolated margin only is enabled in Janus).
   - **Phoenix & Ember:** Native Rust PDA builders for Ember wrap/unwrap and Phoenix `DepositFunds`/`WithdrawFunds` match `@ellipsis-labs/rise`, while registration and isolated order/TP-SL builders proxy through `janus-api` so user IPs never touch Phoenix endpoints.
-  - **OFAC SDN & Execution Screening:** All build, relay, and broadcast routes (including `POST /api/exec/send`, `/api/perps/execute`, `/api/predictions/execute`, `/api/privacy/relay/deposit`, and `/api/shield/gas-swap/execute`) screen **every static transaction account key** against the embedded Treasury SDN SOL registry + startup/on-demand GitHub mirror sync (`/api/compliance/sync-ofac`).
-  - **Forensics & Pinocchio Guard:** `janus-auditor` runs deterministic 6-vector BFS over Solana JSON-RPC v1; `janus-guard` (`5,816 B`) is deployed live on mainnet at [`JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf`](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf) (ProgramData `8RqbrgvTLFnER5BhzF8u2stzHjSBRZ3ND43EJmfBv8rp`, `0.03042412 SOL` upgradeable authority `JAnuSCo5...`), enforces salted-hash exit unlinkability in `SessionModal.vue` (`822 CU` on mainnet, `0x6001` self-exit abort, zero plaintext root pubkey on-chain), and exposes `Tag 1: AnchorReceipt` (`JANUSVK1`) in `proof.vue`. Because the Shield is a browser EOA rather than a PDA custody vault, `janus-guard` protects Janus-built exits against UI/builder defects rather than raw off-platform RPC signing.
+  - **OFAC SDN & Execution Screening:** All build, relay, and broadcast routes (including `POST /api/exec/send`, `/api/perps/execute`, `/api/phoenix/register/send`, `/api/predictions/execute`, `/api/privacy/relay/deposit`, `/api/privacy/relay/withdraw` incl. canonical `recipientAta` PDA verification, and `/api/shield/gas-swap/execute`) screen **every static transaction account key** (and withdrawal target/ATA keys) against the embedded Treasury SDN SOL registry + startup/on-demand GitHub mirror sync (`/api/compliance/sync-ofac`).
+  - **Forensics & Pinocchio Guard:** `janus-auditor` runs deterministic 6-vector BFS over Solana JSON-RPC v1; `janus-guard` (`5,816 B`) is deployed live on mainnet at [`JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf`](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf) (ProgramData `8RqbrgvTLFnER5BhzF8u2stzHjSBRZ3ND43EJmfBv8rp`, `0.03042412 SOL` upgradeable authority `JAnuSCo5...`), enforces salted-hash exit unlinkability in `SessionModal.vue` (`822 CU` on mainnet, `0x6001` self-exit abort, zero plaintext root pubkey on-chain), and exposes `Tag 1: AnchorReceipt` (`JANUSVK1`) in `proof.vue` (Viewing Keys distinguish `realized_pnl_usdc`, `unrealized_pnl_usdc`, and `fees_excluded: true`). Because the Shield is a browser EOA rather than a PDA custody vault, `janus-guard` protects Janus-built exits against UI/builder defects rather than raw off-platform RPC signing; `JAnuSCo5...` holds the deploy/upgrade authority for the demo `JANUsAZb...` deployment.
 
 ---
 

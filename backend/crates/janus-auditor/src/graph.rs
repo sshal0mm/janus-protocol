@@ -457,23 +457,32 @@ pub async fn audit_unlinkability(
         let mut sigs = rpc.get_signatures_for_address(&current, sig_limit).await?;
         if depth == 0 && sigs.len() == sig_limit {
             let mut before = sigs.last().map(|s| s.signature.clone());
+            let mut hit_cap = true;
             for _page in 0..3 {
                 let Some(cursor) = before.as_deref() else {
+                    hit_cap = false;
                     break;
                 };
                 let more = rpc
                     .get_signatures_for_address_before(&current, sig_limit, Some(cursor))
                     .await?;
                 if more.is_empty() {
+                    hit_cap = false;
                     break;
                 }
                 let got = more.len();
                 before = more.last().map(|s| s.signature.clone());
                 sigs.extend(more);
                 if got < sig_limit {
+                    hit_cap = false;
                     break;
                 }
             }
+            if hit_cap {
+                truncated = true;
+            }
+        } else if depth > 0 && sigs.len() == sig_limit {
+            truncated = true;
         }
 
         for s in sigs {
