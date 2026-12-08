@@ -77,7 +77,7 @@ flowchart LR
 Software exit warnings alone can be defeated by a buggy UI or tampered transaction builder. **`janus-guard`** (`5,816` bytes compiled `no_std` Pinocchio SBF using `lazy_program_entrypoint!`, live on Solana mainnet at [`JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf`](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf), upgrade authority `JAnuSCo5…`) enforces both exit separation and viewing-key anchoring natively on Solana:
 
 - **`Tag 2: AssertExitUnlinkability` (`822 CU` SOL / `2,368 CU` USDC live mainnet):** Prepended automatically to direct Shield SOL and USDC exits inside [`SessionModal.vue`](frontend/app/components/SessionModal.vue). The browser sends a fresh random 32-byte salt plus `SHA256(salt || rootPubkey)` and `SHA256(salt || rootUsdcAta)` (`98` bytes total, zero plaintext root bytes on-chain). `janus-guard` introspects `Sysvar1nstructions`, rejects CPI calls (`0x6004`), hashes every account key in sibling instructions via `sol_sha256`, and aborts atomically with `Custom(24577)` (`0x6001`) if any account matches your main wallet or its USDC ATA.
-- **`Tag 1: AnchorReceipt` (`7,125 CU` live mainnet):** Wired into [`proof.vue`](frontend/app/pages/proof.vue) (`Anchor Receipt On-Chain (JANUSVK1)`), initializing an immutable `129`-byte (`JANUSVK1`) PDA recording a Viewing Key commitment hash, Privacy Cash association-set root, venue ID, slot, and timestamp with prefund-DoS protection (`Transfer + Allocate + Assign`).
+- **`Tag 1: AnchorReceipt` (`7,125 CU` live mainnet):** Wired into [`proof.vue`](frontend/app/pages/proof.vue) (`Save Proof On-Chain (JANUSVK1)`), initializing an immutable `129`-byte (`JANUSVK1`) PDA recording a Viewing Key commitment hash, Privacy Cash association-set root, venue ID, slot, and timestamp with prefund-DoS protection (`Transfer + Allocate + Assign`).
 
 ## Live mainnet proof (`10 / 10` single-session E2E, Grade `A+`)
 
@@ -163,18 +163,19 @@ Full tx breakdown, compute-unit benchmarks, and fee schedules are documented in 
 ## Run it yourself
 
 ```bash
-# 1. Configure .env (SOLANA_RPC_URL required; JUPITER_API_KEY / WORLD_API_KEY optional)
+# 1. Configure .env (SOLANA_RPC_URL required; JUPITER_API_KEY / WORLD_API_KEY for World-only mode)
 cp .env.example .env
 
-# 2. Fetch Privacy Cash Groth16 circuits (transaction2.wasm + transaction2.zkey)
+# 2. Install frontend deps & fetch Privacy Cash Groth16 circuits
+pnpm --dir frontend install
 ./scripts/fetch_circuits.sh
 
-# 3. Run the full local & offline refusal verification suite
+# 3. Run the full local + live-API verification suite (Rust, Pinocchio LiteSVM, Vitest, 9 HTTP gates)
 ./scripts/verify_proof_pack.sh
 
-# 4. Run Rust API (:8080) + Nuxt UI (:3000) and run the $0 mainnet simulator
+# 4. Run Rust API (:8080) and Nuxt UI (:3000) in separate terminals, then run the $0 mainnet simulator
 cargo run --bin janus-api
-pnpm --dir frontend install && pnpm --dir frontend dev
+pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 

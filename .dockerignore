@@ -5,7 +5,6 @@ frontend/node_modules
 frontend/.nuxt
 frontend/.output
 docs
-.superpowers
 .env
 *.log
 data/*.db*

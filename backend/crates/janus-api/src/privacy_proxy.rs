@@ -137,9 +137,16 @@ impl PrivacyCashProxy {
         encrypted_output_hex: &str,
         token: Option<&str>,
     ) -> Result<Value, PrivacyProxyError> {
+        let hex = encrypted_output_hex.trim();
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PrivacyProxyError::Upstream {
+                status: 400,
+                body: "invalid encrypted output hex".into(),
+            });
+        }
         let mut req = self
             .client
-            .get(format!("{}/utxos/check/{}", self.base_url, encrypted_output_hex.trim()));
+            .get(format!("{}/utxos/check/{}", self.base_url, hex));
         if let Some(tok) = token.filter(|t| !t.trim().is_empty() && t.trim() != "sol") {
             req = req.query(&[("token", tok.trim())]);
         }

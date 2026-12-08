@@ -318,6 +318,7 @@ async function syncPendingNotes() {
 }
 
 async function dismissPendingNote(note: PendingPrivacyNote, scope: 'root' | 'shield') {
+  if (!note.unconfirmed) return;
   if (!activeSession.value?.viewingKeyBytes) return;
   try {
     const mod = await import('../composables/usePrivacyCashFlow');

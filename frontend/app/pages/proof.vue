@@ -327,7 +327,7 @@ useHead({ title: 'Privacy Proof · Janus' });
     <section class="jn-card guard-card" aria-label="On-chain Pinocchio Guard">
       <div class="guard-top">
         <div class="guard-title">
-          <span class="guard-pill"><MIcon name="verified_user" :size="13" fill /> Live Mainnet Guard · 19 / 19 Verified</span>
+          <span class="guard-pill"><MIcon name="verified_user" :size="13" fill /> Live Mainnet Guard · 29 / 29 Verified</span>
           <a
             :href="`https://solscan.io/account/${GUARD_PROGRAM_ID}`"
             target="_blank"

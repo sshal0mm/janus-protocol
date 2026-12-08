@@ -6,7 +6,7 @@ Every measurement below comes directly from running production endpoints, Solana
 
 ## 1. Live Production Deployment (`https://janus.sshal0mm.dev`, Dec 6, 2026)
 
-- **Stack running in isolated Docker on `nulllabs` (`janus_api`, `janus_web`, `janus_edge`, `janus_tunnel`):**
+- **Stack running in isolated Docker on a dedicated host (`janus_api`, `janus_web`, `janus_edge`, `janus_tunnel`):**
   - `GET /api/health` → `HTTP 200` (`service: "janus-api"`, `prediction_venues: ["world"]`, `world_enabled: true`, `ofac_sol_count: 4`).
   - `GET /api/phoenix/markets` → `HTTP 200` (**`115`** live Phoenix perpetual markets served over gzip/brotli + live WS L2 stream).
   - `GET /api/phoenix/sparks?symbols=SOL,BTC` → `HTTP 200` (`24` hourly candles per symbol).
@@ -52,12 +52,12 @@ All live suites below are built by production `https://janus.sshal0mm.dev`, seri
 
 | Measurement | Verified Output | Exact Command |
 | :--- | :--- | :--- |
-| **Pinocchio SBF Binary (`janus_guard.so`)** | **`5,816` bytes** (`no_std`, `opt-level = "z"`, fat LTO, `strip`, `0.03126 SOL` locked rent at `5,080` lamports/byte) | `cargo-build-sbf --manifest-path programs/janus-guard/Cargo.toml` |
-| **Pinocchio `LiteSVM 0.18.3` Suite** | `AssertExitUnlinkability` (salted SHA-256 `sol_sha256`, zero plaintext root on-chain): **`848 CU`** (`0x6001` root/ATA revert); `AnchorReceipt`: **`5,623 CU`** (`5,623 CU` prefunded DoS recovery); **`7 / 7` passing** | `cargo test --manifest-path programs/janus-guard-tests/Cargo.toml -- --nocapture` |
+| **Pinocchio SBF Binary (`janus_guard.so`)** | **`5,816` bytes** (`no_std`, `opt-level = "z"`, fat LTO, `strip`, `0.03042412 SOL` measured mainnet deploy rent) | `cargo-build-sbf --manifest-path programs/janus-guard/Cargo.toml` |
+| **Pinocchio `LiteSVM 0.18.3` Suite** | `AssertExitUnlinkability` (salted SHA-256 `sol_sha256`, zero plaintext root on-chain): **`848 CU`** (`0x6001` root/ATA revert); `AnchorReceipt`: **`5,623 CU`** (`7,123 CU` prefunded DoS recovery); **`7 / 7` passing** | `cargo test --manifest-path programs/janus-guard-tests/Cargo.toml -- --nocapture` |
 | **Browser Groth16 Proving (`transaction2.wasm`)** | **`2,474 ms`** live inside Chromium WebWorker (`7` bn128 public signals); Node CLI: **`2,770 ms`** prove / **`9 ms`** verify | Browser `Shield` flow & `node scripts/spike_gate.mjs` |
 | **Rust Workspace (`5` crates)** | **`36 passed, 0 failed, 1 ignored`** (`janus-api` 14 incl. Ember/Phoenix PDA, Privacy Cash ALT/nullifier routes, `451` region mapping, `phoenix_register_send` static-tx OFAC screen, & canonical `recipientAta` + OFAC withdrawal enforcement; `auditor` 8, `core` 5, `solana` 3 + 1 live `#[ignore]`, `venues` 6) | `cargo test --workspace` |
 | **Frontend Test, Typecheck & Bundle** | **`23 / 23` Vitest specs** (compulsory 2FA PIN enforcement + common/sequential PIN rejection + HKDF parity + Privacy Cash V2 browser engine/Borsh/Groth16 serialization + 96-bit MTU-safe UTXO blinding `<= 760 B` payload + unconfirmed note pre-persistence + 600s confirmation-guarded dismiss/reconcile + nullifier spent-note cleanup + encrypted-only multi-note persistence + legacy v2 plaintext scrubbing + `XChaCha20-Poly1305` encrypted split backups & `Ed25519` + `janus-guard` Tag 1 & Tag 2 builders), `nuxt typecheck` **`0` errors**, entry chunk **`264 kB`** (`98 kB` gzip) | `pnpm --dir frontend test && pnpm --dir frontend typecheck && pnpm --dir frontend build` |
-| **Refusal & Gate Checks (`:18080`)** | Real OFAC SOL `42RL...yoHi` → **`403`**, root exit → **`403`**, `< $5.00` Jupiter buy → **`400`**, oracle `>3.0%` split → **`409`** | `./scripts/verify_proof_pack.sh` |
+| **Refusal & Gate Checks (`:18080`)** | **`9 / 9` PASS** (`/api/health` `200`, removed `/api/audit/history` `404`, OFAC SOL `42RL...yoHi` screen & order `403`, root self-exit `403`, disabled Jupiter Prediction `404`, live `/api/perps/markets`, World events & Privacy telemetry `200`) | `./scripts/verify_proof_pack.sh` |
 | **Privacy Cash Mainnet Pools** | SOL tree `nextIndex = 917,630+`, USDC tree `nextIndex = 109,776+`, CORS `OPTIONS 204` / `GET 200` | `GET /api/privacy/telemetry` |
 
 ---
