@@ -1,29 +1,7 @@
-use janus_auditor::LinkabilityReport;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditHistoryRow {
-    pub id: i64,
-    pub root_commitment: String,
-    pub session_wallet: String,
-    pub linked: bool,
-    pub hop_distance: Option<u8>,
-    pub grade: String,
-    pub created_at_unix: i64,
-}
-
-pub fn redact_root_commitment(root_wallet: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(b"janus:audit:");
-    h.update(root_wallet.trim().as_bytes());
-    let digest = h.finalize();
-    let hex_prefix: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("sha256:{hex_prefix}")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfacSyncInfo {
@@ -81,6 +59,21 @@ impl TelemetryStore {
                 address_count INTEGER NOT NULL,
                 synced_at_unix INTEGER NOT NULL
             );
+
+            -- Market chat. Only a pseudonymous handle is stored, never a wallet or vault key.
+            CREATE TABLE IF NOT EXISTS comments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room TEXT NOT NULL,
+                handle TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_comments_room ON comments(room, id DESC);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                k TEXT PRIMARY KEY,
+                v TEXT NOT NULL
+            );
             ",
         )?;
         Ok(Self {
@@ -136,60 +129,6 @@ impl TelemetryStore {
         Ok(Some(rate))
     }
 
-    pub fn save_audit_report(
-        &self,
-        report: &LinkabilityReport,
-        created_at_unix: i64,
-    ) -> Result<(), rusqlite::Error> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let root_commitment = redact_root_commitment(&report.root_wallet);
-        let mut redacted = report.clone();
-        redacted.root_wallet = root_commitment.clone();
-        let report_json = serde_json::to_string(&redacted).unwrap_or_else(|_| "{}".into());
-        guard.execute(
-            "INSERT INTO audit_reports (root_wallet, session_wallet, linked, hop_distance, grade, report_json, created_at_unix)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                root_commitment,
-                report.session_wallet,
-                if report.linked { 1i64 } else { 0i64 },
-                report.hop_distance.map(|h| h as i64),
-                report.grade,
-                report_json,
-                created_at_unix
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_recent_audits(&self, limit: usize) -> Result<Vec<AuditHistoryRow>, rusqlite::Error> {
-        let guard = self.conn.lock().expect("sqlite mutex poisoned");
-        let mut stmt = guard.prepare(
-            "SELECT id, root_wallet, session_wallet, linked, hop_distance, grade, created_at_unix
-             FROM audit_reports ORDER BY id DESC LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
-            let linked_i: i64 = r.get(3)?;
-            let hop_i: Option<i64> = r.get(4)?;
-            let stored_root: String = r.get(1)?;
-            let root_commitment = if stored_root.starts_with("sha256:") {
-                stored_root
-            } else {
-                redact_root_commitment(&stored_root)
-            };
-            Ok(AuditHistoryRow {
-                id: r.get(0)?,
-                root_commitment,
-                session_wallet: r.get(2)?,
-                linked: linked_i != 0,
-                hop_distance: hop_i.map(|v| v as u8),
-                grade: r.get(5)?,
-                created_at_unix: r.get(6)?,
-            })
-        })?;
-        rows.collect()
-    }
-
     pub fn record_ofac_sync(
         &self,
         source: &str,
@@ -218,5 +157,56 @@ impl TelemetryStore {
             })
         })?;
         rows.collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentRow {
+    pub room: String,
+    pub id: i64,
+    pub handle: String,
+    pub body: String,
+    pub ts: i64,
+}
+
+impl TelemetryStore {
+    /// A setting, created with `init` on first read (e.g. a server secret that must stay stable).
+    pub fn setting_or_init(&self, key: &str, init: impl FnOnce() -> String) -> Result<String, rusqlite::Error> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let existing: Option<String> = guard
+            .query_row("SELECT v FROM settings WHERE k = ?1", params![key], |r| r.get(0))
+            .ok();
+        if let Some(v) = existing {
+            return Ok(v);
+        }
+        let v = init();
+        guard.execute("INSERT OR IGNORE INTO settings (k, v) VALUES (?1, ?2)", params![key, v])?;
+        guard.query_row("SELECT v FROM settings WHERE k = ?1", params![key], |r| r.get(0))
+    }
+
+    pub fn insert_comment(&self, room: &str, handle: &str, body: &str, created_ms: i64) -> Result<CommentRow, rusqlite::Error> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        guard.execute(
+            "INSERT INTO comments (room, handle, body, created_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![room, handle, body, created_ms],
+        )?;
+        Ok(CommentRow { room: room.to_string(), id: guard.last_insert_rowid(), handle: handle.to_string(), body: body.to_string(), ts: created_ms })
+    }
+
+    /// Newest first.
+    pub fn list_comments(&self, room: &str, limit: usize) -> Result<Vec<CommentRow>, rusqlite::Error> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = guard.prepare(
+            "SELECT id, handle, body, created_ms FROM comments WHERE room = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![room, limit as i64], |r| {
+            Ok(CommentRow { room: room.to_string(), id: r.get(0)?, handle: r.get(1)?, body: r.get(2)?, ts: r.get(3)? })
+        })?;
+        rows.collect()
+    }
+
+    pub fn count_comments(&self, room: &str) -> Result<i64, rusqlite::Error> {
+        let guard = self.conn.lock().expect("sqlite mutex poisoned");
+        guard.query_row("SELECT COUNT(*) FROM comments WHERE room = ?1", params![room], |r| r.get(0))
     }
 }

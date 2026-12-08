@@ -4,35 +4,57 @@ import {
   Copy,
   Download,
   FileKey2,
-  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-vue-next';
-import { onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
+import MIcon from '../components/ui/MIcon.vue';
+import UiStateBlock from '../components/ui/UiStateBlock.vue';
 import { useJanusApi } from '../composables/useJanusApi';
-import { buildAndSignViewingEnvelope, useSessionKey } from '../composables/useSessionKey';
+import { buildAnchorReceiptIx, buildAndSignViewingEnvelope, useSessionKey } from '../composables/useSessionKey';
 import { useSolanaWallet } from '../composables/useSolanaWallet';
+import { useJudgeDemo } from '../composables/useJudgeDemo';
+import { useToast } from '../composables/useToast';
+
+// Developer tools load in their own chunk, after the rest of the page.
+const ShieldDevTools = defineAsyncComponent(() => import('../components/ShieldDevTools.vue'));
+
+const emit = defineEmits<{
+  (e: 'open-connect'): void;
+  (e: 'open-session'): void;
+}>();
 
 const api = useJanusApi();
+const toast = useToast();
+const { demoMode } = useJudgeDemo();
 const { activeSession } = useSessionKey();
 const { rootPubkey } = useSolanaWallet();
+
+const SAMPLE_ROOT = 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa';
+const SAMPLE_SHIELD = '2yJpvykzisFt2FbVPX54KSxwPswwgVytZhmBV6xrqAu1';
+const SAMPLE_EXIT = 'HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX';
+const GUARD_PROGRAM_ID = 'JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf';
+const GUARD_PDA = 'DXgh5Bp8Q12fniWMQfeuiMaALRtLnMKDX7oeV5HnYsPd';
+const GUARD_DEPLOY_SIG = '3sDBYkKPQGHkKfPQBX4iZZVemuAo4RnCvw28DtD4WwyzHwsmmT3z8KpT7pLhNgFWjeU2WjrWXMwyaop59qvyn2nE';
+const GUARD_EXIT_SIG = 'YEeXzPCbEVm4CWp9DCMzAi3K76eBGeHrLktaGW57P2bctRnfb3PTa1hF3uPxzzzPrzGSVhmQ8qgtjQBQG3u3Lrn';
+const GUARD_ANCHOR_SIG = '3M2TDtaTa8yb3ZnpzqdtyTjeZGGyvDJmqjTxS8kW9wiXt6MDU41edJ67JVMVF7sRzwVekc8999ydFbLynHuLYSoK';
+const sampleMode = ref(false);
 
 const auditRoot = ref('');
 const auditSession = ref('');
 const maxHops = ref(3);
 const auditReport = ref<any>(null);
-const auditHistory = ref<any[]>([]);
+const sessionAudits = ref<Array<{ id: number; rootWallet: string; sessionWallet: string; linked: boolean; grade: string }>>([]);
 const auditing = ref(false);
 const auditError = ref<string | null>(null);
-
-const ofacSyncRes = ref<any>(null);
-const syncingOfac = ref(false);
 
 const vkJsonInput = ref('');
 const vkVerifyRes = ref<any>(null);
 const vkVerifyErr = ref<string | null>(null);
 const vkCopied = ref(false);
-const telemetryRootHex = ref('0a'.repeat(32));
+const anchoring = ref(false);
+const anchorResult = ref<{ pda: string; signature: string; simulated: boolean } | null>(null);
+const telemetryRootHex = ref<string | null>(null);
 
 const ALL_SIX_VECTORS = [
   { id: 'direct_sol_transfer', label: 'Direct SOL Transfer' },
@@ -52,25 +74,25 @@ watch(
   { immediate: true },
 );
 
-async function loadHistory() {
+async function loadTelemetryRoot() {
   try {
-    const [histRes, telRes] = await Promise.all([
-      api.getAuditHistory(),
-      api.getPrivacyTelemetry().catch(() => null),
-    ]);
-    auditHistory.value = histRes.audits || [];
+    const telRes = await api.getPrivacyTelemetry().catch(() => null);
     const rootHex = telRes?.trees?.usdc?.root;
     if (typeof rootHex === 'string' && rootHex.length >= 16) {
       telemetryRootHex.value = rootHex;
     }
   } catch {
-    // Non-blocking on initial render.
+    // Telemetry loads lazily when generating a viewing key if needed.
   }
 }
 
 onMounted(() => {
-  void loadHistory();
+  void loadTelemetryRoot();
 });
+
+const short = (k: string) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
+/** idle → nothing scanned yet; clean → no edges; leak → at least one edge. */
+const auditState = computed(() => (!auditReport.value ? 'idle' : auditReport.value.linked ? 'leak' : 'clean'));
 
 async function handleRunAudit() {
   auditError.value = null;
@@ -81,48 +103,82 @@ async function handleRunAudit() {
       auditSession.value.trim(),
       Number(maxHops.value),
     );
-    await loadHistory();
+    sessionAudits.value.unshift({
+      id: Date.now(),
+      rootWallet: auditRoot.value.trim(),
+      sessionWallet: auditSession.value.trim(),
+      linked: Boolean(auditReport.value?.linked),
+      grade: String(auditReport.value?.grade || ''),
+    });
+    if (sessionAudits.value.length > 20) sessionAudits.value.pop();
+    if (auditReport.value?.linked) {
+      toast.error(
+        `Forensic Grade ${auditReport.value.grade}`,
+        'Identity edge detected between Root Wallet and Janus Shield.',
+      );
+    } else {
+      toast.success(
+        `Forensic Grade ${auditReport.value.grade}`,
+        '0 identity edges verified across scanned transactions.',
+      );
+    }
   } catch (err) {
-    auditError.value = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    auditError.value = msg;
+    toast.error('Audit Failed', msg);
   } finally {
     auditing.value = false;
   }
 }
 
-async function handleSyncOfac() {
-  syncingOfac.value = true;
-  try {
-    ofacSyncRes.value = await api.syncOfac();
-  } catch (err) {
-    auditError.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    syncingOfac.value = false;
-  }
+async function trySampleAudit(target: 'shield' | 'exit' = 'shield') {
+  sampleMode.value = true;
+  auditRoot.value = SAMPLE_ROOT;
+  auditSession.value = target === 'exit' ? SAMPLE_EXIT : SAMPLE_SHIELD;
+  maxHops.value = 3;
+  await handleRunAudit();
 }
 
 async function handleGenerateViewingEnvelope() {
   vkVerifyErr.value = null;
   vkVerifyRes.value = null;
   if (!activeSession.value) {
-    vkVerifyErr.value = 'Unlock a Janus Vault first to generate a client-side Viewing Key envelope.';
+    emit('open-session');
+    toast.info('Shield Required', 'Unlock your Shield to sign a Viewing Key envelope.');
     return;
   }
   try {
+    if (!telemetryRootHex.value) {
+      await loadTelemetryRoot();
+    }
+    const rootHex = telemetryRootHex.value;
+    if (!rootHex) {
+      throw new Error('Live Privacy Cash Merkle root is temporarily unavailable. Try again in a moment.');
+    }
+    const [bal, phoenix] = await Promise.all([
+      api.getWalletBalances(activeSession.value.pubkey),
+      api.getPhoenixTrader(activeSession.value.pubkey).catch(() => null),
+    ]);
+    const shieldUsdcMicro = Math.max(0, Math.round((Number(bal.usdc) || 0) * 1_000_000));
+    const phoenixCrossMicro = Math.max(0, Math.round((Number(phoenix?.cross_collateral_usd) || 0) * 1_000_000));
     const envelope = await buildAndSignViewingEnvelope({
       vault: activeSession.value,
       rootWallet: rootPubkey.value || activeSession.value.pubkey,
       exitRecipient: activeSession.value.pubkey,
-      venue: 'jupiter_perps',
-      depositedUsdcMicro: 50_000_000,
+      venue: 'phoenix_eternal',
+      depositedUsdcMicro: shieldUsdcMicro + phoenixCrossMicro,
       realizedPnlUsdcMicro: 0,
-      feesPaidUsdcMicro: 30_000,
-      netExitUsdcMicro: 49_970_000,
-      associationSetRootHex: telemetryRootHex.value,
+      feesPaidUsdcMicro: 0,
+      netExitUsdcMicro: shieldUsdcMicro,
+      associationSetRootHex: rootHex,
       txSignatures: [],
     });
     vkJsonInput.value = JSON.stringify(envelope, null, 2);
+    toast.success('Viewing Key Created', 'Encrypted client-side with XChaCha20-Poly1305.');
   } catch (err) {
-    vkVerifyErr.value = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    vkVerifyErr.value = msg;
+    toast.error('Viewing Key Failed', msg);
   }
 }
 
@@ -131,11 +187,12 @@ async function copyEnvelopeJson() {
   try {
     await navigator.clipboard.writeText(vkJsonInput.value);
     vkCopied.value = true;
+    toast.info('Viewing Key Copied');
     setTimeout(() => {
       vkCopied.value = false;
     }, 1500);
   } catch {
-    // Clipboard unavailable.
+    toast.error('Clipboard Unavailable');
   }
 }
 
@@ -156,125 +213,204 @@ async function handleVerifyViewingKey() {
   try {
     const parsed = JSON.parse(vkJsonInput.value);
     vkVerifyRes.value = await api.verifyViewingKeyEnvelope(parsed);
+    toast.success('Attestation Verified', 'Ed25519 signature matched Janus Shield commitment.');
   } catch (err) {
-    vkVerifyErr.value = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    vkVerifyErr.value = msg;
+    toast.error('Verification Failed', msg);
   }
 }
+
+async function handleAnchorReceiptOnChain() {
+  vkVerifyErr.value = null;
+  anchorResult.value = null;
+  if (!activeSession.value) {
+    emit('open-session');
+    toast.info('Shield Required', 'Unlock your Shield before anchoring an AnchorReceipt PDA.');
+    return;
+  }
+  anchoring.value = true;
+  try {
+    if (!vkJsonInput.value.trim()) {
+      await handleGenerateViewingEnvelope();
+    }
+    if (!vkJsonInput.value.trim()) return;
+    const env = JSON.parse(vkJsonInput.value);
+    const { ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction } = await import('@solana/web3.js');
+    const nonce = BigInt(Date.now());
+    const { ix, receiptPda } = buildAnchorReceiptIx({
+      sessionSigner: new PublicKey(activeSession.value.pubkey),
+      nonce,
+      commitmentHashHex: String(env.commitment_hash_hex || ''),
+      associationSetRootHex: String(env.association_set_root_hex || ''),
+      venueId: 1,
+      issuedAtUnix: typeof env.issued_at_unix === 'number' ? env.issued_at_unix : undefined,
+    });
+    if (demoMode.value) {
+      anchorResult.value = {
+        pda: receiptPda.toBase58(),
+        signature: `sim_anchor_${Date.now().toString(36)}`,
+        simulated: true,
+      };
+      toast.success('Simulated AnchorReceipt (JANUSVK1)', `Derived PDA ${short(receiptPda.toBase58())} ($0 simulated).`);
+      return;
+    }
+    const ctx = await api.getExecContext();
+    const msg = new TransactionMessage({
+      payerKey: activeSession.value.keypair.publicKey,
+      recentBlockhash: ctx.blockhash,
+      instructions: [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 25_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: ctx.cu_price_micro_lamports }),
+        ix,
+      ],
+    }).compileToV0Message();
+    const tx = new VersionedTransaction(msg);
+    tx.sign([activeSession.value.keypair]);
+    const raw = tx.serialize();
+    const b64 = btoa(Array.from(raw, (b) => String.fromCharCode(b)).join(''));
+    const { signature } = await api.sendSignedTx(b64);
+    const until = Date.now() + 35_000;
+    while (Date.now() < until) {
+      const st = await api.getTxStatus(signature).catch(() => null);
+      if (st?.status === 'confirmed') break;
+      if (st?.status === 'failed') throw new Error('AnchorReceipt transaction failed on-chain.');
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    anchorResult.value = { pda: receiptPda.toBase58(), signature, simulated: false };
+    toast.success('Receipt Anchored On-Chain', `Initialized 129 B JANUSVK1 PDA ${short(receiptPda.toBase58())}`, signature);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    vkVerifyErr.value = msg;
+    toast.error('AnchorReceipt Failed', msg);
+  } finally {
+    anchoring.value = false;
+  }
+}
+
+useHead({ title: 'Privacy Proof · Janus' });
 </script>
 
 <template>
-  <div class="proof-layout">
-    <section class="panel section-card" aria-label="Privacy Isolation Architecture">
-      <div class="section-head">
-        <div>
-          <h1>6-Vector Privacy Isolation & Audit</h1>
-          <p class="text-muted">
-            Verifies v0/v1 Solana transactions up to 4 hops to confirm zero on-chain edges between
-            your funding wallet and active Janus Vault.
-          </p>
-        </div>
-        <button type="button" class="sync-btn" :disabled="syncingOfac" @click="handleSyncOfac">
-          <RefreshCw :size="14" :class="{ spinning: syncingOfac }" />
-          <span>{{ syncingOfac ? 'Syncing OFAC...' : 'Sync OFAC SDN List' }}</span>
-        </button>
+  <div class="proof-page">
+    <header class="proof-hero">
+      <div class="ph-copy">
+        <span class="pm-shield-pill"><MIcon name="verified_user" :size="14" fill /> Privacy Proof</span>
+        <h1>Prove Your Shield Is Unlinked</h1>
+        <p>
+          Janus scans Solana transactions up to 4 hops out, checks six ways a wallet can leak into a
+          Shield, and grades the result. Nothing leaves this device unless you export it.
+        </p>
       </div>
+    </header>
 
-      <p v-if="ofacSyncRes" class="text-long mono info-line">
-        Synced {{ ofacSyncRes.total_addresses }} verified US Treasury OFAC SOL entries ({{ ofacSyncRes.newly_added }} new).
+    <section class="jn-card guard-card" aria-label="On-chain Pinocchio Guard">
+      <div class="guard-top">
+        <div class="guard-title">
+          <span class="guard-pill"><MIcon name="verified_user" :size="13" fill /> Live Mainnet Guard · 19 / 19 Verified</span>
+          <a
+            :href="`https://solscan.io/account/${GUARD_PROGRAM_ID}`"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="pm-link mono guard-prog"
+          >
+            {{ short(GUARD_PROGRAM_ID) }} (5,816 B Pinocchio SBF)
+          </a>
+        </div>
+        <div class="guard-chips mono">
+          <a :href="`https://solscan.io/tx/${GUARD_DEPLOY_SIG}`" target="_blank" rel="noopener noreferrer" class="guard-chip">
+            Deploy · Slot 478775891
+          </a>
+          <a :href="`https://solscan.io/tx/${GUARD_EXIT_SIG}`" target="_blank" rel="noopener noreferrer" class="guard-chip">
+            Tag 2 Guarded Exit · 822 CU
+          </a>
+          <a :href="`https://solscan.io/tx/${GUARD_ANCHOR_SIG}`" target="_blank" rel="noopener noreferrer" class="guard-chip">
+            Tag 1 Receipt PDA · 7,125 CU
+          </a>
+        </div>
+      </div>
+      <p class="guard-desc">
+        Direct Shield exits prepend <code class="mono">AssertExitUnlinkability</code> with a salted
+        <code class="mono">SHA-256(salt || root)</code> digest (zero plaintext root bytes on-chain) and abort atomically
+        with <code class="mono">0x6001</code> if any instruction touches your root wallet or USDC ATA. Receipt PDA:
+        <a :href="`https://solscan.io/account/${GUARD_PDA}`" target="_blank" rel="noopener noreferrer" class="pm-link mono">{{ short(GUARD_PDA) }}</a>.
+      </p>
+    </section>
+
+    <section v-if="!rootPubkey && !sampleMode" class="jn-card gate">
+      <span class="gate-icon"><MIcon name="lock" :size="22" fill /></span>
+      <h2>Check Any Shield or Connect Your Wallet</h2>
+      <p>Connect your wallet to audit your own Shield, or run a live 6-check mainnet audit on our verified round-trip with no wallet required.</p>
+      <div class="gate-actions">
+        <button type="button" class="btn-primary pill-btn" :disabled="auditing" @click="trySampleAudit('shield')">
+          {{ auditing ? 'Running Live Audit…' : 'Try Live Mainnet Audit (No Wallet)' }}
+        </button>
+        <button type="button" class="pill-btn" @click="emit('open-connect')">Connect Wallet</button>
+      </div>
+    </section>
+
+    <template v-else>
+    <div v-if="!rootPubkey && sampleMode" class="jn-card sample-bar">
+      <span class="text-sm">Live mainnet audit (no wallet): Root <code class="mono">{{ short(SAMPLE_ROOT) }}</code> vs. verified Shield / Exit.</span>
+      <div class="sample-btns">
+        <button type="button" class="mini-btn" :disabled="auditing" @click="trySampleAudit('shield')">Audit Shield</button>
+        <button type="button" class="mini-btn" :disabled="auditing" @click="trySampleAudit('exit')">Audit Fresh Exit</button>
+        <button type="button" class="mini-btn btn-primary" @click="emit('open-connect')">Connect Wallet</button>
+      </div>
+    </div>
+    <section class="jn-card section-card" aria-label="Privacy isolation audit">
+      <ol class="iso-route" :class="auditState" aria-label="Isolation path">
+        <li class="iso-node">
+          <span class="iso-dot"><MIcon name="account_balance_wallet" :size="18" /></span>
+          <span class="iso-copy">
+            <strong>Root Wallet</strong>
+            <span class="mono">{{ short(auditRoot) || 'Not connected' }}</span>
+          </span>
+        </li>
+        <li class="iso-link" aria-hidden="true"><i /></li>
+        <li class="iso-node pool">
+          <span class="iso-dot"><MIcon name="shield_lock" :size="18" fill /></span>
+          <span class="iso-copy">
+            <strong>Privacy Pool</strong>
+            <span>Groth16 ZK join-split</span>
+          </span>
+        </li>
+        <li class="iso-link" aria-hidden="true"><i /></li>
+        <li class="iso-node">
+          <span class="iso-dot"><MIcon name="key" :size="18" /></span>
+          <span class="iso-copy">
+            <strong>Janus Shield</strong>
+            <span class="mono">{{ short(auditSession) || 'Locked' }}</span>
+          </span>
+        </li>
+      </ol>
+      <p class="iso-status" :class="auditState" role="status">
+        <MIcon :name="auditState === 'leak' ? 'error' : auditState === 'clean' ? 'check_circle' : 'query_stats'" :size="16" fill />
+        {{
+          auditState === 'leak'
+            ? `${auditReport.vectors_triggered?.length || 1} link found between your wallet and Shield`
+            : auditState === 'clean'
+              ? 'No links found between your wallet and Shield'
+              : 'Run an audit to check for links'
+        }}
       </p>
 
-      <!-- Interactive SVG Privacy Isolation Graph -->
-      <div class="graph-shell" aria-label="Janus Privacy Isolation Diagram">
-        <svg viewBox="0 0 820 128" class="isolation-svg" role="img">
-          <defs>
-            <linearGradient id="barrierGrad" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stop-color="#A63EFF" />
-              <stop offset="100%" stop-color="#16FF93" />
-            </linearGradient>
-          </defs>
-
-          <!-- Root Wallet Node -->
-          <rect x="14" y="24" width="210" height="80" rx="14" fill="#111116" stroke="rgba(255,255,255,0.14)" />
-          <text x="32" y="54" fill="#A3A3AB" font-size="11" font-family="Geist, sans-serif">ROOT WALLET (PUBLIC)</text>
-          <text x="32" y="80" fill="#F4F4F6" font-size="13" font-family="Geist Mono, monospace">
-            {{ auditRoot ? `${auditRoot.slice(0, 6)}...${auditRoot.slice(-4)}` : 'Connect Root' }}
-          </text>
-
-          <!-- Connection / ZK Shield Line -->
-          <line
-            x1="224"
-            y1="64"
-            x2="305"
-            y2="64"
-            :stroke="auditReport?.linked ? '#FB7185' : 'url(#barrierGrad)'"
-            stroke-width="2"
-            stroke-dasharray="5 5"
-          />
-
-          <!-- Privacy Cash Pool Node -->
-          <rect
-            x="305"
-            y="18"
-            width="210"
-            height="92"
-            rx="14"
-            fill="#14141B"
-            :stroke="auditReport?.linked ? '#FB7185' : '#16FF93'"
-            stroke-width="1.5"
-          />
-          <text x="323" y="47" fill="#16FF93" font-size="11" font-weight="600" font-family="Geist, sans-serif">
-            PRIVACY CASH ZK POOL
-          </text>
-          <text x="323" y="70" fill="#F4F4F6" font-size="12" font-family="Geist Mono, monospace">
-            Groth16 BN254 JoinSplit
-          </text>
-          <text x="323" y="92" :fill="auditReport?.linked ? '#FB7185' : '#A3A3AB'" font-size="11" font-family="Geist Mono, monospace">
-            {{
-              auditReport
-                ? auditReport.linked
-                  ? `ALERT: ${auditReport.vectors_triggered?.length || 1} LEAK EDGE`
-                  : '0 IDENTITY EDGES VERIFIED'
-                : 'AWAITING GRAPH SCAN'
-            }}
-          </text>
-
-          <!-- Outbound Shielded Edge -->
-          <line
-            x1="515"
-            y1="64"
-            x2="596"
-            y2="64"
-            :stroke="auditReport?.linked ? '#FB7185' : '#16FF93'"
-            stroke-width="2"
-          />
-
-          <!-- Janus Vault Node -->
-          <rect x="596" y="24" width="210" height="80" rx="14" fill="#111116" stroke="rgba(22,255,147,0.35)" />
-          <text x="614" y="54" fill="#A63EFF" font-size="11" font-weight="600" font-family="Geist, sans-serif">
-            JANUS VAULT (2FA EPHEMERAL)
-          </text>
-          <text x="614" y="80" fill="#F4F4F6" font-size="13" font-family="Geist Mono, monospace">
-            {{ auditSession ? `${auditSession.slice(0, 6)}...${auditSession.slice(-4)}` : 'Unlock Vault' }}
-          </text>
-        </svg>
-      </div>
-
       <div class="audit-inputs">
-        <label class="field">
+        <label class="jn-field">
           <span>Root Funding Wallet</span>
-          <input v-model="auditRoot" type="text" class="mono" placeholder="Root Solana pubkey" />
+          <input v-model="auditRoot" type="text" class="mono" placeholder="Root Solana address" />
         </label>
-        <label class="field">
-          <span>Ephemeral Janus Vault</span>
-          <input v-model="auditSession" type="text" class="mono" placeholder="Janus Vault pubkey" />
+        <label class="jn-field">
+          <span>Janus Shield</span>
+          <input v-model="auditSession" type="text" class="mono" placeholder="Janus Shield address" />
         </label>
-        <label class="field hops-field">
+        <label class="jn-field hops-field">
           <span>Max Hops</span>
           <input v-model.number="maxHops" type="number" min="1" max="4" class="mono" />
         </label>
         <button type="button" class="btn-primary run-btn" :disabled="auditing" @click="handleRunAudit">
           <ShieldCheck :size="15" />
-          <span>{{ auditing ? 'Scanning Graph...' : 'Run Forensic Audit' }}</span>
+          <span>{{ auditing ? 'Scanning…' : 'Run Audit' }}</span>
         </button>
       </div>
 
@@ -283,15 +419,16 @@ async function handleVerifyViewingKey() {
       <div v-if="auditReport" class="report-band">
         <div class="report-summary">
           <div class="grade-box" :class="auditReport.linked ? 'grade-fail' : 'grade-pass'">
-            <span class="text-xs">Forensic Grade</span>
+            <span class="text-xs">Grade</span>
             <strong class="mono grade-val">{{ auditReport.grade }}</strong>
           </div>
-          <div class="summary-stats mono">
-            <div>Linked: <strong>{{ auditReport.linked ? 'YES' : 'NO' }}</strong></div>
-            <div>Hop Distance: <strong>{{ auditReport.hop_distance ?? 'None' }}</strong></div>
-            <div>Nodes Scanned: <strong>{{ auditReport.nodes_scanned }}</strong></div>
-            <div>Txs Inspected: <strong>{{ auditReport.txs_inspected }}</strong></div>
-          </div>
+          <dl class="summary-stats">
+            <div><dt>Linked</dt><dd class="mono">{{ auditReport.linked ? 'Yes' : 'No' }}</dd></div>
+            <div><dt>Hop Distance</dt><dd class="mono">{{ auditReport.hop_distance ?? 'None' }}</dd></div>
+            <div><dt>Wallets Scanned</dt><dd class="mono">{{ auditReport.nodes_scanned }}</dd></div>
+            <div><dt>Transactions</dt><dd class="mono">{{ auditReport.txs_inspected }}</dd></div>
+            <div><dt>Scan Coverage</dt><dd class="mono">{{ auditReport.truncated ? 'Partial' : 'Complete' }}</dd></div>
+          </dl>
         </div>
 
         <div class="vector-grid">
@@ -300,22 +437,17 @@ async function handleVerifyViewingKey() {
             <span :class="auditReport.vectors_triggered?.includes(v.id) ? 'status-pill-risk' : 'status-pill-verified'">
               <ShieldAlert v-if="auditReport.vectors_triggered?.includes(v.id)" :size="12" />
               <ShieldCheck v-else :size="12" />
-              {{ auditReport.vectors_triggered?.includes(v.id) ? 'Leak Detected' : 'Clean' }}
+              {{ auditReport.vectors_triggered?.includes(v.id) ? 'Leak' : 'Clean' }}
             </span>
           </div>
         </div>
 
         <div v-if="auditReport.evidence_chain?.length" class="evidence-list">
-          <strong>Evidence Chain</strong>
-          <div v-for="(edge, idx) in auditReport.evidence_chain" :key="idx" class="evidence-item mono">
+          <strong>Evidence</strong>
+          <div v-for="(edge, idx) in auditReport.evidence_chain" :key="idx" class="evidence-item">
             <span>{{ edge.detail }}</span>
-            <a
-              :href="`https://solscan.io/tx/${edge.signature}`"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-accent"
-            >
-              {{ edge.signature }}
+            <a :href="`https://solscan.io/tx/${edge.signature}`" target="_blank" rel="noopener noreferrer" class="pm-link mono">
+              {{ short(edge.signature) }}
             </a>
           </div>
         </div>
@@ -323,22 +455,21 @@ async function handleVerifyViewingKey() {
     </section>
 
     <div class="lower-grid">
-      <section class="panel section-card" aria-label="Encrypted Viewing Key Exporter and Verifier">
+      <section class="jn-card section-card" aria-label="Encrypted Viewing Key Exporter and Verifier">
         <div class="section-head">
           <div>
-            <h2>Viewing Key Envelope & Attestation</h2>
+            <h2 class="card-title">Viewing Key</h2>
             <p class="text-muted desc">
-              Encrypt selective audit data with <code class="mono">XChaCha20-Poly1305</code>, sign the
-              commitment via <code class="mono">Ed25519</code> for <code class="mono">janus-guard</code>,
-              and verify without revealing root identity.
+              Share a sealed, signed summary of your activity with an auditor without revealing your
+              wallet. Encrypted on this device (XChaCha20-Poly1305) and signed by your Shield (Ed25519).
             </p>
           </div>
         </div>
 
         <div class="vk-toolbar">
-          <button type="button" class="btn-purple mini-btn" @click="handleGenerateViewingEnvelope">
+          <button type="button" class="btn-primary mini-btn" @click="handleGenerateViewingEnvelope">
             <FileKey2 :size="14" />
-            <span>Generate Encrypted Envelope</span>
+            <span>Create Viewing Key</span>
           </button>
           <button type="button" class="mini-btn" :disabled="!vkJsonInput" @click="copyEnvelopeJson">
             <Check v-if="vkCopied" :size="13" class="text-long" />
@@ -355,38 +486,74 @@ async function handleVerifyViewingKey() {
           v-model="vkJsonInput"
           rows="5"
           class="vk-textarea mono"
-          placeholder="Click 'Generate Encrypted Envelope' or paste EncryptedViewingEnvelope JSON..."
+          placeholder="Click Create Viewing Key, or paste a viewing key you were given."
         />
-        <button type="button" class="btn-primary" @click="handleVerifyViewingKey">
-          Verify Ed25519 Attestation
-        </button>
-        <pre v-if="vkVerifyRes" class="mono verify-out text-long">{{ JSON.stringify(vkVerifyRes, null, 2) }}</pre>
+        <div class="vk-actions">
+          <button type="button" class="btn-primary" @click="handleVerifyViewingKey">
+            Verify Signature
+          </button>
+          <button type="button" class="mini-btn" :disabled="anchoring" @click="handleAnchorReceiptOnChain">
+            <ShieldCheck :size="14" />
+            <span>{{ anchoring ? 'Anchoring…' : 'Anchor Receipt On-Chain (JANUSVK1)' }}</span>
+          </button>
+        </div>
+        <div v-if="anchorResult" class="anchor-out jn-well mono">
+          <span>PDA: </span>
+          <a
+            :href="`https://solscan.io/account/${anchorResult.pda}`"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="pm-link"
+          >
+            {{ short(anchorResult.pda) }}
+          </a>
+          <span v-if="!anchorResult.simulated">
+            · Tx:
+            <a
+              :href="`https://solscan.io/tx/${anchorResult.signature}`"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="pm-link"
+            >
+              {{ short(anchorResult.signature) }}
+            </a>
+          </span>
+          <span v-else> · Simulated ($0)</span>
+        </div>
+        <pre v-if="vkVerifyRes" class="mono verify-out jn-well text-long">{{ JSON.stringify(vkVerifyRes, null, 2) }}</pre>
         <p v-if="vkVerifyErr" class="text-short info-line">{{ vkVerifyErr }}</p>
       </section>
 
-      <section class="panel section-card" aria-label="Local Audit History">
-        <h2>Local Audit History</h2>
+      <details class="jn-card section-card dev-tools">
+        <summary>
+          <MIcon name="query_stats" :size="18" />
+          <span><strong>Run It Yourself</strong><small>Scan the pool, score timing, and generate a real Groth16 proof in your browser.</small></span>
+        </summary>
+        <ShieldDevTools @open-connect="emit('open-connect')" />
+      </details>
+
+      <section class="jn-card section-card" aria-label="Session Audit History">
+        <h2 class="card-title">Session Audits</h2>
         <p class="text-muted desc">
-          Root identities are one-way SHA-256 committed locally so historical logs never store
-          plaintext root addresses alongside Janus Vaults.
+          Results stay strictly in this browser tab's memory and are never saved or served from any server.
         </p>
-        <div v-if="auditHistory.length === 0" class="text-muted desc">
-          No audits recorded yet.
-        </div>
+
+        <UiStateBlock v-if="sessionAudits.length === 0" kind="empty" title="No Audits Yet" description="Run your first audit above." />
+
         <div v-else class="table-scroll">
           <table class="data-table mono">
             <thead>
               <tr>
-                <th>Root Commitment</th>
-                <th>Janus Vault</th>
+                <th>Root Wallet</th>
+                <th>Janus Shield</th>
                 <th>Linked</th>
                 <th>Grade</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in auditHistory" :key="row.id">
-                <td>{{ row.root_commitment }}</td>
-                <td>{{ row.session_wallet.slice(0, 6) }}...{{ row.session_wallet.slice(-4) }}</td>
+              <tr v-for="row in sessionAudits" :key="row.id">
+                <td>{{ short(row.rootWallet) }}</td>
+                <td>{{ short(row.sessionWallet) }}</td>
                 <td :class="row.linked ? 'text-short' : 'text-long'">{{ row.linked ? 'Yes' : 'No' }}</td>
                 <td>{{ row.grade }}</td>
               </tr>
@@ -395,23 +562,118 @@ async function handleVerifyViewingKey() {
         </div>
       </section>
     </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.proof-layout {
+/* Same column, cards, pills and purple accents as the predictions pages. */
+.proof-page {
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
-
+.proof-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 8px 2px 0;
+}
+.ph-copy h1 {
+  margin: 10px 0 6px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.ph-copy p {
+  margin: 0;
+  max-width: 64ch;
+  font-size: var(--jn-text-sm);
+  color: var(--jn-text-muted);
+  line-height: 1.55;
+}
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: var(--jn-text-sm);
+  font-weight: 600;
+  border: 1px solid var(--jn-edge-strong);
+  background: var(--jn-brand-tint);
+  color: var(--jn-brand-text);
+}
+.pill-btn.btn-primary {
+  background: var(--jn-brand);
+  color: #fff;
+  border-color: transparent;
+}
+.gate {
+  padding: 40px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  background:
+    radial-gradient(80% 90% at 50% 0%, rgb(124 58 237 / 0.18), transparent 70%),
+    var(--jn-card-bg);
+}
+.gate-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: #c4b5fd;
+  background: var(--jn-brand-tint);
+  border: 1px solid var(--jn-brand-tint-edge);
+}
+.gate h2 {
+  margin: 4px 0 0;
+  font-size: 18px;
+}
+.gate p {
+  margin: 0 0 6px;
+  font-size: var(--jn-text-sm);
+  color: var(--jn-text-muted);
+  max-width: 46ch;
+}
+.gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.sample-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: rgb(124 58 237 / 0.1);
+}
+.sample-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sample-btns .btn-primary {
+  background: var(--jn-brand);
+  color: #fff;
+  border-color: transparent;
+}
 .section-card {
   padding: 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
-
 .section-head {
   display: flex;
   justify-content: space-between;
@@ -419,41 +681,119 @@ async function handleVerifyViewingKey() {
   flex-wrap: wrap;
   gap: 12px;
 }
-
-h1,
-h2 {
+.card-title {
   margin: 0;
-  font-size: var(--text-heading);
+  font-size: 15px;
+  font-weight: 700;
 }
-
-.section-head p,
 .desc {
   margin: 4px 0 0;
-  font-size: var(--text-sm);
+  font-size: var(--jn-text-sm);
   max-width: 66ch;
+  line-height: 1.5;
 }
-
-.sync-btn,
 .mini-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 7px 12px;
-  font-size: var(--text-xs);
+  font-size: var(--jn-text-xs);
+  border-radius: 999px;
 }
 
-.graph-shell {
-  width: 100%;
-  overflow-x: auto;
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-  padding: 8px 0;
+/* Isolation path */
+.iso-route {
+  list-style: none;
+  margin: 0;
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  border-radius: var(--jn-r-card);
+  border: 1px solid var(--jn-edge);
+  background:
+    radial-gradient(60% 120% at 50% 50%, rgb(124 58 237 / 0.12), transparent 70%),
+    rgb(255 255 255 / 0.015);
 }
-
-.isolation-svg {
-  width: 100%;
-  height: auto;
-  display: block;
+.iso-node {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.iso-dot {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #c4b5fd;
+  background: #0f0d18;
+  border: 1px solid var(--jn-brand-tint-edge);
+}
+.iso-node.pool .iso-dot {
+  background: var(--jn-brand-tint);
+  box-shadow: 0 0 24px rgb(124 58 237 / 0.35);
+}
+.iso-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.iso-copy strong {
+  font-size: var(--jn-text-sm);
+}
+.iso-copy span {
+  font-size: var(--jn-text-xs);
+  color: var(--jn-text-muted);
+}
+.iso-link {
+  flex: 1;
+  min-width: 24px;
+  height: 2px;
+  margin: 0 12px;
+  position: relative;
+  background: repeating-linear-gradient(90deg, rgb(139 92 246 / 0.5) 0 6px, transparent 6px 11px);
+  overflow: hidden;
+}
+.iso-link i {
+  position: absolute;
+  inset: 0;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, #a78bfa, transparent);
+  animation: iso-flow 2.2s linear infinite;
+}
+.iso-route.clean .iso-link {
+  background: repeating-linear-gradient(90deg, rgb(34 197 94 / 0.6) 0 6px, transparent 6px 11px);
+}
+.iso-route.leak .iso-link {
+  background: #ef4444;
+}
+.iso-route.leak .iso-link i {
+  display: none;
+}
+@keyframes iso-flow {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+.iso-status {
+  margin: -4px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--jn-text-sm);
+  color: var(--jn-text-muted);
+}
+.iso-status.clean {
+  color: #4ade80;
+}
+.iso-status.leak {
+  color: #f87171;
 }
 
 .audit-inputs {
@@ -462,38 +802,27 @@ h2 {
   gap: 10px;
   align-items: end;
 }
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: var(--text-sm);
-  color: var(--ink-secondary);
-}
-
 .run-btn {
   height: 39px;
-  padding: 0 16px;
+  padding: 0 18px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  border-radius: 999px;
 }
-
 .report-band {
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--jn-divider);
   padding-top: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
-
 .report-summary {
   display: flex;
   align-items: center;
   gap: 18px;
   flex-wrap: wrap;
 }
-
 .grade-box {
   padding: 10px 18px;
   border-radius: 12px;
@@ -501,108 +830,216 @@ h2 {
   flex-direction: column;
   align-items: center;
 }
-
 .grade-pass {
-  background: var(--signal-long-dim);
-  color: var(--signal-long);
+  background: rgb(34 197 94 / 0.12);
+  color: #4ade80;
 }
-
 .grade-fail {
-  background: rgba(190, 18, 60, 0.24);
-  color: #FDA4AF;
+  background: rgb(239 68 68 / 0.12);
+  color: #f87171;
 }
-
 .grade-val {
   font-size: 1.5rem;
 }
-
 .summary-stats {
+  margin: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 18px;
-  font-size: var(--text-sm);
+  gap: 22px;
 }
-
+.summary-stats dt {
+  font-size: 11px;
+  color: var(--jn-text-subtle);
+}
+.summary-stats dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
 .vector-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
-
 .vector-row {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  padding: 8px 4px;
+  border: 1px solid var(--jn-edge);
+  border-radius: 10px;
+  padding: 8px 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: var(--text-sm);
+  font-size: var(--jn-text-sm);
 }
-
 .evidence-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: var(--text-sm);
+  font-size: var(--jn-text-sm);
 }
-
 .evidence-item {
   display: flex;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
 }
-
 .lower-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  gap: 16px;
+  align-items: start;
 }
-
-.vk-toolbar {
+.vk-toolbar,
+.vk-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
-
-.vk-textarea {
-  font-size: var(--text-xs);
+.anchor-out {
+  padding: 8px 12px;
+  font-size: var(--jn-text-xs);
+  color: #4ade80;
 }
-
+.vk-textarea {
+  font-size: var(--jn-text-xs);
+}
 .verify-out {
-  background: rgba(6, 6, 7, 0.7);
-  padding: 10px;
-  border-radius: 10px;
-  font-size: var(--text-xs);
+  padding: 10px 12px;
+  font-size: var(--jn-text-xs);
   overflow-x: auto;
   margin: 0;
 }
-
 .info-line {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--jn-text-sm);
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
-
+.info-line.ok {
+  color: #4ade80;
+}
+.history-skeletons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .table-scroll {
   overflow-x: auto;
 }
-
-.spinning {
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
+@media (max-width: 960px) {
+  .vector-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-
+@media (max-width: 620px) {
+  .vector-grid {
+    grid-template-columns: 1fr;
+  }
+}
 @media (max-width: 900px) {
   .audit-inputs,
   .lower-grid {
     grid-template-columns: 1fr;
   }
+  .iso-route {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .iso-link {
+    width: 2px;
+    height: 18px;
+    min-width: 0;
+    flex: none;
+    margin: 4px 0 4px 19px;
+    background: repeating-linear-gradient(180deg, rgb(139 92 246 / 0.5) 0 4px, transparent 4px 8px);
+  }
+  .iso-link i {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .iso-link i {
+    animation: none;
+    display: none;
+  }
+}
+.dev-tools > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.dev-tools > summary::-webkit-details-marker {
+  display: none;
+}
+.dev-tools > summary span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dev-tools > summary small {
+  font-size: 12px;
+  color: var(--jn-text-subtle);
+}
+.dev-tools[open] > summary {
+  margin-bottom: 14px;
+}
+.guard-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+}
+.guard-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.guard-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.guard-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgb(34 197 94 / 0.14);
+  color: #4ade80;
+}
+.guard-prog {
+  font-size: var(--jn-text-xs);
+}
+.guard-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.guard-chip {
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--jn-edge);
+  background: rgb(255 255 255 / 0.03);
+  color: var(--jn-text-muted);
+  font-size: 11px;
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+.guard-chip:hover {
+  border-color: var(--jn-edge-strong);
+  color: var(--jn-text);
+}
+.guard-desc {
+  margin: 0;
+  font-size: var(--jn-text-xs);
+  color: var(--jn-text-muted);
+  line-height: 1.5;
 }
 </style>

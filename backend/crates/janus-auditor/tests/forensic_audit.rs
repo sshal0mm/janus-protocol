@@ -287,3 +287,166 @@ async fn ignores_jupiter_custodies_in_alts_cross_mint_spl_and_pruned_txs() {
     assert!(!rep.linked);
     assert_eq!(rep.grade, "A+");
 }
+
+#[test]
+fn recognizes_jupiter_ultra_gasless_infra_addresses() {
+    for addr in [
+        "Grr9WnZdcetQywtFXog81UhqmnJyvFhb4AT3ipw44mZP",
+        "gasTzr94Pmp4Gf8vknQnqxeYxdgwFjbgdJa4msYRpnB",
+        "61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH",
+        "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih",
+        "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy",
+        "6ur7v6AXNpnHeEb6xuk7PyezvZ1i5GrgYyWZkNCpzbRz",
+        "FKcEb4TdPDTRuMnQDpSEPQBcrm15S73xiUD6Qf8ZLUkq",
+        "PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A",
+    ] {
+        assert!(
+            janus_auditor::is_public_infra(addr),
+            "{addr} must be whitelisted as public infra"
+        );
+    }
+}
+
+#[tokio::test]
+async fn shared_phoenix_and_ember_infra_does_not_create_false_links() {
+    let root = "42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi";
+    let session = "Fc1EwQUZyTEagaDvA1utHXCcZNyG1x2PLt2DfNu1cJdH";
+    let ember_vault = "FKcEb4TdPDTRuMnQDpSEPQBcrm15S73xiUD6Qf8ZLUkq";
+    let phx_vault = "csZXgw2G58hbiWc9ndxaxrQVYVvqdXgQzYLuznEzHJu";
+
+    let mut sigs = HashMap::new();
+    add_sig(&mut sigs, session, "SigPhxDeposit");
+    add_sig(&mut sigs, ember_vault, "SigRootDeposit");
+
+    let mut txs = HashMap::new();
+    let mut tx_s = empty_tx("SigPhxDeposit", session);
+    tx_s.program_ids = vec![
+        "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy".into(),
+        "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih".into(),
+    ];
+    tx_s.sol_balance_deltas = vec![(session.into(), -5000), (ember_vault.into(), 5000)];
+    tx_s.loaded_writable = vec![phx_vault.into()];
+    txs.insert("SigPhxDeposit".into(), tx_s);
+
+    let mut tx_r = empty_tx("SigRootDeposit", root);
+    tx_r.sol_balance_deltas = vec![(root.into(), -5000), (ember_vault.into(), 5000)];
+    txs.insert("SigRootDeposit".into(), tx_r);
+
+    let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 25)
+        .await
+        .unwrap();
+    assert!(!rep.linked);
+    assert!(!rep.truncated);
+    assert_eq!(rep.grade, "A+");
+}
+
+#[tokio::test]
+async fn truncated_unlinked_bfs_downgrades_grade_from_a_plus() {
+    let root = "42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi";
+    let session = "Fc1EwQUZyTEagaDvA1utHXCcZNyG1x2PLt2DfNu1cJdH";
+    let counterparties = [
+        "6wjqWWra8ombzaw6VHrG5xpQ972jCYF6bbHiFCbWmr4U",
+        "FuCC7GoYwt5TsNTjWL23Xx9UKCvC18chjMEFPL3vJDCC",
+        "HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX",
+    ];
+
+    let mut sigs = HashMap::new();
+    let mut txs = HashMap::new();
+
+    for (idx, cp) in counterparties.iter().enumerate() {
+        let seed_sig = format!("SigSeed_{idx}");
+        add_sig(&mut sigs, session, &seed_sig);
+        let mut seed_tx = empty_tx(&seed_sig, session);
+        seed_tx.sol_balance_deltas = vec![(session.into(), -1_000_000), ((*cp).into(), 1_000_000)];
+        txs.insert(seed_sig, seed_tx);
+
+        // 50 txs per depth-1 counterparty (150 total > MAX_TXS_INSPECTED = 100).
+        for i in 0..50 {
+            let sig = format!("SigCp_{idx}_{i}");
+            add_sig(&mut sigs, cp, &sig);
+            txs.insert(sig.clone(), empty_tx(&sig, cp));
+        }
+    }
+
+    let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 50)
+        .await
+        .unwrap();
+    assert!(!rep.linked);
+    assert!(rep.truncated);
+    assert_eq!(rep.grade, "B (partial)");
+}
+
+#[tokio::test]
+async fn dex_swap_amm_pools_do_not_truncate_while_private_fee_payer_still_caught() {
+    let root = "42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi";
+    let session = "Fc1EwQUZyTEagaDvA1utHXCcZNyG1x2PLt2DfNu1cJdH";
+    let unknown_amm_pool_owner = "8oB8cJ2Y3yL9U6M7q8pR4vN2zT5wX1kD3hF9gS7mQ6aB";
+    let private_sponsor = "FuCC7GoYwt5TsNTjWL23Xx9UKCvC18chjMEFPL3vJDCC";
+
+    // Sub-case A: swap via JUP6 with an unknown AMM pool owner holding 120 unrelated txs
+    {
+        let mut sigs = HashMap::new();
+        let mut txs = HashMap::new();
+
+        add_sig(&mut sigs, session, "SigJupSwap");
+        let mut swap_tx = empty_tx("SigJupSwap", session);
+        swap_tx.program_ids = vec!["JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4".into()];
+        swap_tx.static_accounts.push(unknown_amm_pool_owner.into());
+        swap_tx.token_activities = vec![
+            TokenAccountActivity {
+                token_account: "AtaSess11111111111111111111111111111111111".into(),
+                owner: session.into(),
+                mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
+                pre_raw_amount: 1_000_000,
+                post_raw_amount: 0,
+            },
+            TokenAccountActivity {
+                token_account: "AtaPool11111111111111111111111111111111111".into(),
+                owner: unknown_amm_pool_owner.into(),
+                mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
+                pre_raw_amount: 0,
+                post_raw_amount: 1_000_000,
+            },
+        ];
+        txs.insert("SigJupSwap".into(), swap_tx);
+
+        for i in 0..120 {
+            let sig = format!("SigPoolNoise_{i}");
+            add_sig(&mut sigs, unknown_amm_pool_owner, &sig);
+            txs.insert(sig.clone(), empty_tx(&sig, unknown_amm_pool_owner));
+        }
+
+        let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 50)
+            .await
+            .unwrap();
+        assert!(!rep.linked);
+        assert!(!rep.truncated);
+        assert_eq!(rep.grade, "A+");
+    }
+
+    // Sub-case B: swap via JUP6 with a private fee-payer funded by root -> still caught
+    {
+        let mut sigs = HashMap::new();
+        let mut txs = HashMap::new();
+
+        add_sig(&mut sigs, session, "SigSponsoredSwap");
+        let mut swap_tx = empty_tx("SigSponsoredSwap", private_sponsor);
+        swap_tx.program_ids = vec!["JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4".into()];
+        swap_tx.static_accounts = vec![private_sponsor.into(), session.into()];
+        txs.insert("SigSponsoredSwap".into(), swap_tx);
+
+        add_sig(&mut sigs, private_sponsor, "SigFundSponsor");
+        let mut fund_tx = empty_tx("SigFundSponsor", root);
+        fund_tx.static_accounts = vec![root.into(), private_sponsor.into()];
+        fund_tx.sol_balance_deltas = vec![(root.into(), -1000), (private_sponsor.into(), 1000)];
+        txs.insert("SigFundSponsor".into(), fund_tx);
+
+        let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 50)
+            .await
+            .unwrap();
+        assert!(rep.linked);
+        assert_eq!(rep.hop_distance, Some(2));
+        assert_eq!(rep.grade, "F");
+        assert!(rep.vectors_triggered.contains(&ForensicLeakVector::SharedPrivateFeePayer));
+    }
+}

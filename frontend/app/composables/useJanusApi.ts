@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { log } from './useLog';
 
-function getApiBase(): string {
+export function getApiBase(): string {
   try {
     const cfg = useRuntimeConfig();
     if (cfg?.public?.apiBase) {
@@ -12,15 +13,68 @@ function getApiBase(): string {
   return 'http://127.0.0.1:8080';
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const base = getApiBase();
-  const res = await fetch(`${base}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
+/** Error from the Janus API, carrying the server's `error_id` so logs on both sides line up. */
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  errorId?: string;
+  path: string;
+  constructor(message: string, opts: { status: number; code?: string; errorId?: string; path: string }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = opts.status;
+    this.code = opts.code;
+    this.errorId = opts.errorId;
+    this.path = opts.path;
+  }
+}
+
+type FetchInit = RequestInit & { timeoutMs?: number };
+
+/** Identical GETs already in flight share one request (no duplicate work, one answer). */
+const inflight = new Map<string, Promise<unknown>>();
+
+/**
+ * Every request has a deadline (default 15s), so no caller can hang forever waiting
+ * on the network: a stuck request becomes a clean, logged timeout error.
+ */
+async function apiFetch<T>(path: string, init?: FetchInit): Promise<T> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const url = `${getApiBase()}${path}`;
+  if (method === 'GET') {
+    const existing = inflight.get(url);
+    if (existing) return existing as Promise<T>;
+    const p = doFetch<T>(url, path, method, init).finally(() => inflight.delete(url));
+    inflight.set(url, p);
+    return p;
+  }
+  return doFetch<T>(url, path, method, init);
+}
+
+async function doFetch<T>(url: string, path: string, method: string, init?: FetchInit): Promise<T> {
+  const { timeoutMs = 15_000, ...rest } = init || {};
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const logPath = path.split('?')[0];
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...rest,
+      signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', ...(rest.headers || {}) },
+    });
+  } catch (err) {
+    const timedOut = ctrl.signal.aborted;
+    const e = new ApiError(timedOut ? `Request timed out after ${Math.round(timeoutMs / 1000)}s` : 'Network error: Janus API unreachable', {
+      status: 0,
+      code: timedOut ? 'timeout' : 'network',
+      path: logPath!,
+    });
+    log.warn('api', e, { method, path: logPath, cause: String((err as Error)?.message || err) });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   const text = await res.text();
   let json: any = null;
   try {
@@ -29,7 +83,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     json = { raw: text };
   }
   if (!res.ok) {
-    throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+    const e = new ApiError(json?.message || json?.error || `HTTP ${res.status}`, {
+      status: res.status,
+      code: json?.error,
+      errorId: json?.error_id,
+      path: logPath!,
+    });
+    (res.status >= 500 ? log.error : log.warn)('api', e, { method, path: logPath });
+    throw e;
   }
   return json as T;
 }
@@ -85,6 +146,19 @@ export function useJanusApi() {
         `/api/privacy/merkle/proof?commitments=${encodeURIComponent(commitments)}${token && token !== 'sol' ? `&token=${encodeURIComponent(token)}` : ''}`,
       ),
 
+    getPrivacyAlt: () => apiFetch<{ address: string; data_base64: string }>('/api/privacy/alt'),
+
+    checkPrivacyUtxoIndexed: (encryptedHex: string, token = 'usdc') =>
+      apiFetch<{ exists?: boolean }>(
+        `/api/privacy/utxos/check/${encodeURIComponent(encryptedHex)}?token=${encodeURIComponent(token)}`,
+      ),
+
+    checkPrivacyNullifiers: (pdas: string[]) =>
+      apiFetch<{ spent: boolean[] }>('/api/privacy/nullifiers/check', {
+        method: 'POST',
+        body: JSON.stringify({ pdas }),
+      }),
+
     relayPrivacyDeposit: (is_spl: boolean, payload: Record<string, any>) =>
       apiFetch<any>('/api/privacy/relay/deposit', {
         method: 'POST',
@@ -95,6 +169,21 @@ export function useJanusApi() {
       apiFetch<any>('/api/privacy/relay/withdraw', {
         method: 'POST',
         body: JSON.stringify({ is_spl, payload }),
+      }),
+
+    // Gasless USDC -> SOL gas swap via Jupiter Ultra v1
+    buildGasSwapOrder: (taker_pubkey: string, amount_usdc_micro: number) =>
+      apiFetch<GasSwapOrderRes>('/api/shield/gas-swap/order', {
+        method: 'POST',
+        body: JSON.stringify({ taker_pubkey, amount_usdc_micro }),
+        timeoutMs: 15_000,
+      }),
+
+    executeGasSwap: (signed_transaction_base64: string, request_id: string) =>
+      apiFetch<GasSwapExecuteRes>('/api/shield/gas-swap/execute', {
+        method: 'POST',
+        body: JSON.stringify({ signed_transaction_base64, request_id }),
+        timeoutMs: 45_000,
       }),
 
     // Compliance & 6-Vector Forensic Auditor
@@ -118,10 +207,29 @@ export function useJanusApi() {
         body: JSON.stringify({ root_wallet, session_wallet, max_hops }),
       }),
 
-    getAuditHistory: () => apiFetch<{ audits: any[] }>('/api/audit/history'),
-
     // Jupiter Perps v2/v1 + Native Jupiter Candles
     getPerpsMarkets: () => apiFetch<{ markets: any[] }>('/api/perps/markets'),
+
+    // Phoenix Perpetuals: every call goes through janus-api, never browser -> Phoenix.
+    getPhoenixMarkets: () => apiFetch<{ venue: string; markets: any[]; fetched_at_ms: number }>('/api/phoenix/markets'),
+    getPhoenixSparks: (symbols: string[]) =>
+      apiFetch<Record<string, number[]>>(`/api/phoenix/sparks?symbols=${encodeURIComponent(symbols.join(','))}`),
+    getPhoenixCandles: (symbol: string, interval = '15m', limit = 140) =>
+      apiFetch<{
+        asset: string;
+        interval: string;
+        source: string;
+        candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[];
+      }>(`/api/phoenix/candles?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`),
+    getPhoenixOrderbook: (symbol: string) =>
+      apiFetch<{ symbol: string; bids: [number, number][]; asks: [number, number][]; mid: number | null; spread: number | null }>(
+        `/api/phoenix/orderbook?symbol=${encodeURIComponent(symbol)}`,
+      ),
+    /** `limit` recent fills are scanned server-side; only the `top` largest are sent back. */
+    getPhoenixFills: (symbol: string, limit = 100, top?: number) =>
+      apiFetch<{ symbol: string; fills: { side: 'long' | 'short'; size: number; notional_usd: number; price: number; time: string; signature: string }[] }>(
+        `/api/phoenix/fills?symbol=${encodeURIComponent(symbol)}&limit=${limit}${top ? `&top=${top}` : ''}`,
+      ),
 
     getPerpsCandles: (asset: string, interval = '15m', limit = 140) =>
       apiFetch<{
@@ -239,9 +347,19 @@ export function useJanusApi() {
       }),
 
     // Pluggable Predictions (Jupiter Prediction + World)
+    /** One page of a home-feed tab, merged across venues, each event trimmed to `markets` outcomes. */
+    getPredictionFeed: (q: { section: string; category?: string; start?: number; limit?: number; markets?: number }) =>
+      apiFetch<{ section: string; next_start: number; has_more: boolean; events: any[] }>(
+        `/api/predictions/feed?section=${encodeURIComponent(q.section)}${q.category ? `&category=${encodeURIComponent(q.category)}` : ''}&start=${q.start ?? 0}&limit=${q.limit ?? 40}&markets=${q.markets ?? 4}`,
+      ),
     getPredictionEvents: (limit = 24, venue?: string) =>
       apiFetch<{ active_venues: string[]; events: any[] }>(
         `/api/predictions/events?limit=${limit}${venue ? `&venue=${encodeURIComponent(venue)}` : ''}`,
+      ),
+
+    getPredictionEvent: (eventId: string, venue?: string) =>
+      apiFetch<{ event: any }>(
+        `/api/predictions/events/${encodeURIComponent(eventId)}${venue ? `?venue=${encodeURIComponent(venue)}` : ''}`,
       ),
 
     getPredictionOrderbook: (venue: string, marketId: string) =>
@@ -252,6 +370,25 @@ export function useJanusApi() {
     getPredictionTrades: (venue: string, marketId: string) =>
       apiFetch<any>(
         `/api/predictions/trades/${encodeURIComponent(venue)}/${encodeURIComponent(marketId)}`,
+      ),
+
+    /** Full-text market search across every enabled venue (Jupiter native search + World). */
+    searchPredictionEvents: (q: string, limit = 12) =>
+      apiFetch<{ query: string; events: any[] }>(
+        `/api/predictions/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+      ),
+
+    /** Probability history `[[unix_ts, pct 0–100], ...]` (~7 days on Jupiter). */
+    getPredictionHistory: (venue: string, marketId: string, points = 240) =>
+      apiFetch<{ market_id: string; points: [number, number][] }>(
+        `/api/predictions/history/${encodeURIComponent(venue)}/${encodeURIComponent(marketId)}?points=${points}`,
+      ),
+
+    getRelatedPredictionEvents: (venue: string, eventId: string, category?: string) =>
+      apiFetch<{ events: any[] }>(
+        `/api/predictions/related/${encodeURIComponent(venue)}/${encodeURIComponent(eventId)}${
+          category ? `?category=${encodeURIComponent(category)}` : ''
+        }`,
       ),
 
     getPredictionPositions: (ownerPubkey: string, venue = 'jupiter_prediction') =>
@@ -274,6 +411,7 @@ export function useJanusApi() {
       apiFetch<any>('/api/predictions/order', {
         method: 'POST',
         body: JSON.stringify(body),
+        timeoutMs: 30_000,
       }),
 
     executePredictionOrder: (body: {
@@ -284,7 +422,63 @@ export function useJanusApi() {
       apiFetch<any>('/api/predictions/execute', {
         method: 'POST',
         body: JSON.stringify(body),
+        timeoutMs: 45_000,
       }),
+
+    /** Venue quote before committing (World). Jupiter answers 501 and the UI estimates instead. */
+    getPredictionQuote: (venue: string, inputMint: string, outputMint: string, amountMicro: number) =>
+      apiFetch<{ out_amount: number | null; min_out_amount: number | null; price_impact_pct: number | null; slippage_bps: number | null; quoted_at: number }>(
+        `/api/predictions/quote?venue=${encodeURIComponent(venue)}&input_mint=${encodeURIComponent(inputMint)}&output_mint=${encodeURIComponent(outputMint)}&amount=${Math.round(amountMicro)}`,
+        { timeoutMs: 8_000 },
+      ),
+
+    getComments: (room: string) =>
+      apiFetch<{ room: string; total: number; comments: { room: string; id: number; handle: string; body: string; ts: number }[] }>(
+        `/api/comments/${encodeURIComponent(room)}`,
+      ),
+    postComment: (body: { room: string; body: string; author_pubkey: string; signed_at_ms: number; signature: string }) =>
+      apiFetch<{ comment: { id: number; handle: string; body: string; ts: number; room: string } }>('/api/comments', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    // ---- Phoenix execution (instructions built server-side; the Shield signs in the browser) ----
+    getExecContext: () =>
+      apiFetch<{ blockhash: string; last_valid_block_height: number; cu_price_micro_lamports: number }>('/api/exec/context'),
+    getPhoenixTrader: (authority: string) =>
+      apiFetch<{
+        registered: boolean;
+        state: string;
+        cross_collateral_usd?: number;
+        total_collateral_usd?: number;
+        positions?: PhoenixPosition[];
+      }>(`/api/phoenix/trader/${encodeURIComponent(authority)}`),
+    buildPhoenixRegister: (authority: string) =>
+      apiFetch<PhoenixBuild>('/api/phoenix/register/build', { method: 'POST', body: JSON.stringify({ authority }) }),
+    sendPhoenixRegister: (authority: string, transaction: string) =>
+      apiFetch<{ signature: string }>('/api/phoenix/register/send', {
+        method: 'POST',
+        body: JSON.stringify({ authority, transaction }),
+        timeoutMs: 30_000,
+      }),
+    buildPhoenixDeposit: (authority: string, amount_usd: number) =>
+      apiFetch<PhoenixBuild>('/api/phoenix/deposit/build', {
+        method: 'POST',
+        body: JSON.stringify({ authority, amount_usd }),
+      }),
+    buildPhoenixWithdraw: (authority: string, amount_usd: number) =>
+      apiFetch<PhoenixBuild>('/api/phoenix/withdraw/build', {
+        method: 'POST',
+        body: JSON.stringify({ authority, amount_usd }),
+      }),
+    buildPhoenixOrder: (body: PhoenixOrderReq) =>
+      apiFetch<PhoenixBuild>('/api/phoenix/order/build', { method: 'POST', body: JSON.stringify(body) }),
+    sendSignedTx: (transaction: string) =>
+      apiFetch<{ signature: string }>('/api/exec/send', { method: 'POST', body: JSON.stringify({ transaction }), timeoutMs: 30_000 }),
+
+    /** On-chain status of a submitted signature: pending | confirmed | failed. */
+    getTxStatus: (signature: string) =>
+      apiFetch<{ status: 'pending' | 'confirmed' | 'failed'; slot?: number }>(`/api/tx/status/${encodeURIComponent(signature)}`, { timeoutMs: 10_000 }),
 
     closePredictionPosition: (body: {
       venue: string;
@@ -356,4 +550,63 @@ export function usePriceStream() {
   });
 
   return { latest, wsConnected };
+}
+
+export interface PhoenixIx {
+  programId: string;
+  keys: { pubkey: string; isSigner: boolean; isWritable: boolean }[];
+  data: number[];
+}
+export interface PhoenixBuild {
+  instructions: PhoenixIx[];
+  cu_limit: number;
+  context: { blockhash: string; last_valid_block_height: number; cu_price_micro_lamports: number };
+}
+export interface PhoenixPosition {
+  venue: 'phoenix';
+  symbol: string;
+  logo?: string | null;
+  subaccount_index: number;
+  is_isolated: boolean;
+  side: 'long' | 'short';
+  base_lots: number;
+  size_base: number;
+  entry_price_usd: number | null;
+  mark_price_usd: number | null;
+  notional_usd: number | null;
+  unrealized_pnl_usd: number | null;
+  collateral_usd: number;
+  stop_loss_triggers?: any[];
+  take_profit_triggers?: any[];
+}
+export interface PhoenixOrderReq {
+  authority: string;
+  symbol: string;
+  side: 'long' | 'short';
+  kind: 'market' | 'limit';
+  quantity: number;
+  price?: number | null;
+  post_only?: boolean;
+  reduce_only?: boolean;
+  transfer_usd?: number;
+  take_profit?: number | null;
+  stop_loss?: number | null;
+}
+export interface GasSwapOrderRes {
+  request_id: string;
+  transaction_base64: string;
+  in_amount_micro: number;
+  out_lamports: number;
+  out_sol: number;
+  gasless: boolean;
+  router: string;
+  fee_bps: number;
+  in_usd: number;
+  out_usd: number;
+}
+export interface GasSwapExecuteRes {
+  signature: string;
+  status: string;
+  slot?: number;
+  output_amount_result?: string;
 }

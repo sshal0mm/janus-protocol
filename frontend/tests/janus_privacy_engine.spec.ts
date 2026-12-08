@@ -2,21 +2,42 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { Keypair, MessageV0, PublicKey, TransactionInstruction, VersionedTransaction } from '@solana/web3.js';
 import { describe, expect, it } from 'vitest';
 import {
+  JANUS_GUARD_PROGRAM_ID,
+  NOTES_BACKUP_SCHEMA,
+  buildAnchorReceiptIx,
   buildAndSignViewingEnvelope,
+  buildAssertExitUnlinkabilityIx,
   buildDomainDerivationMessage,
+  decryptNotesBackup,
   deriveSessionKeypair,
   deriveViewingKeyBytes,
   deriveViewingKeyFromEntropy,
+  encryptNotesBackup,
   formatMicroUsd,
   toHex,
   validateExitTarget,
-  type ActiveJanusVault,
 } from '../app/composables/useSessionKey';
+import type { ActiveJanusVault } from '../app/composables/walletState';
 import {
   BN254_FIELD_SIZE,
   generateCsprngBlinding,
   planUtxoWithdrawals,
 } from '../app/composables/usePrivacyCash';
+import {
+  PRIVACY_CASH_FEE_RECIPIENT,
+  USDC_MINT_PK,
+  bytesToBigIntBE,
+  computeExtDataHash,
+  decryptUtxoV2,
+  derivePrivacyCashKeysFromSignature,
+  encryptUtxoV2,
+  parseGroth16ProofToBytes,
+  parsePublicSignalsToBytes,
+  readPendingPrivacyNotes,
+  addPendingPrivacyNote,
+  removePendingPrivacyNote,
+  serializeProofAndExtData,
+} from '../app/composables/usePrivacyCashFlow';
 import { signBase64TxWithKeypair } from '../app/composables/useSolanaWallet';
 
 describe('Janus Client-Side 2FA Privacy Engine', () => {
@@ -88,6 +109,21 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     const commitBytes = Uint8Array.from(Buffer.from(env.commitment_hash_hex, 'hex'));
     const sigBytes = Uint8Array.from(Buffer.from(env.ed25519_signature_b64, 'base64'));
     expect(ed25519.verify(sigBytes, commitBytes, kp.publicKey.toBytes())).toBe(true);
+
+    await expect(
+      buildAndSignViewingEnvelope({
+        vault,
+        rootWallet: root,
+        exitRecipient: fresh,
+        venue: 'phoenix_eternal',
+        depositedUsdcMicro: 5_000_000,
+        realizedPnlUsdcMicro: 0,
+        feesPaidUsdcMicro: 0,
+        netExitUsdcMicro: 5_000_000,
+        associationSetRootHex: '',
+        txSignatures: [],
+      }),
+    ).rejects.toThrow(/association-set root/i);
   });
 
   it('surfaces VersionedTransaction signing mismatch loudly instead of falling back to legacy Transaction.from', () => {
@@ -108,8 +144,8 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
   });
 
   it('forbids direct root exits and clustered exit destinations', () => {
-    expect(() => validateExitTarget(root, root, [])).toThrow(/forbidden/i);
-    expect(() => validateExitTarget(root, burner, [burner])).toThrow(/clustered/i);
+    expect(() => validateExitTarget(root, root, [])).toThrow(/Use a fresh wallet.*links them on-chain/i);
+    expect(() => validateExitTarget(root, burner, [burner])).toThrow(/already linked to your connected wallet/i);
     expect(() => validateExitTarget(root, fresh, [burner])).not.toThrow();
   });
 
@@ -123,6 +159,60 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     expect(plan.steps[0]!.inputs.length).toBe(2);
   });
 
+  it('matches Privacy Cash V2 key derivation, AES-GCM envelope, Borsh extDataHash, and proof serialization', async () => {
+    const sig = new Uint8Array(64).fill(7);
+    const keys = derivePrivacyCashKeysFromSignature(sig, (arr) => arr.join(':'));
+    expect(keys.encryptionKeyV2).toHaveLength(32);
+    expect(keys.utxoPrivKeyV2 > 0n && keys.utxoPrivKeyV2 < BN254_FIELD_SIZE).toBe(true);
+
+    const enc1 = await encryptUtxoV2(keys.encryptionKeyV2, {
+      amountMicro: '5100000',
+      blinding: '123456789',
+      index: 109800,
+      mintAddress: USDC_MINT_PK.toBase58(),
+    });
+    expect(Array.from(enc1.slice(0, 8))).toEqual([0, 0, 0, 0, 0, 0, 0, 2]);
+    const dec1 = await decryptUtxoV2(keys.encryptionKeyV2, enc1);
+    expect(dec1.amountMicro).toBe('5100000');
+    expect(dec1.blinding).toBe('123456789');
+    expect(dec1.index).toBe(109800);
+
+    const enc2 = await encryptUtxoV2(keys.encryptionKeyV2, {
+      amountMicro: '0',
+      blinding: '987654321',
+      index: 109801,
+      mintAddress: USDC_MINT_PK.toBase58(),
+    });
+    const hash1 = computeExtDataHash({
+      recipient: PRIVACY_CASH_FEE_RECIPIENT,
+      extAmount: 5_100_000n,
+      encryptedOutput1: enc1,
+      encryptedOutput2: enc2,
+      fee: 0n,
+      feeRecipient: PRIVACY_CASH_FEE_RECIPIENT,
+      mintAddress: USDC_MINT_PK,
+    });
+    expect(hash1).toHaveLength(32);
+
+    const fakeProof = parseGroth16ProofToBytes({
+      pi_a: ['1', '2'],
+      pi_b: [['3', '4'], ['5', '6']],
+      pi_c: ['7', '8'],
+    });
+    // Reversed [c0, c1] => [c1, c0] in big-endian
+    expect(bytesToBigIntBE(fakeProof.proofB.slice(0, 32))).toBe(4n);
+    expect(bytesToBigIntBE(fakeProof.proofB.slice(32, 64))).toBe(3n);
+
+    const signals = parsePublicSignalsToBytes(['1', '2', '3', '4', '5', '6', '7']);
+    const ixData = serializeProofAndExtData(fakeProof, signals, {
+      extAmount: -4_700_000n,
+      fee: 390_000n,
+      encryptedOutput1: enc1,
+      encryptedOutput2: enc2,
+    });
+    expect(ixData).toHaveLength(8 + 64 + 128 + 64 + 7 * 32 + 8 + 8 + 4 + enc1.length + 4 + enc2.length);
+  });
+
   it('generates distinct 248-bit CSPRNG blinding factors strictly below BN254 FIELD_SIZE', () => {
     const b1 = generateCsprngBlinding();
     const b2 = generateCsprngBlinding();
@@ -131,9 +221,169 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     expect(b2 < BN254_FIELD_SIZE).toBe(true);
   });
 
+  it('persists multiple unspent Privacy Cash notes per owner without overwriting', () => {
+    const store = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    };
+    const owner = '2yJpvykzisFt2FbVPX54KSxwPswwgVytZhmBV6xrqAu1';
+    const noteA = {
+      ownerPubkey: owner,
+      amountMicro: '5000000',
+      blinding: '111',
+      index: 109800,
+      mintAddress: USDC_MINT_PK.toBase58(),
+      commitment: 'commA',
+      encryptedHex: 'aabbcc',
+      depositSignature: 'sigA',
+      createdAtUnix: 1796500000,
+    };
+    const noteB = { ...noteA, commitment: 'commB', blinding: '222', encryptedHex: 'ddeeff', index: 109805 };
+    addPendingPrivacyNote(noteA);
+    addPendingPrivacyNote(noteB);
+    expect(readPendingPrivacyNotes(owner)).toHaveLength(2);
+    removePendingPrivacyNote(owner, 'commA');
+    const rem = readPendingPrivacyNotes(owner);
+    expect(rem).toHaveLength(1);
+    expect(rem[0]!.blinding).toBe('222');
+    delete (globalThis as any).window;
+  });
+
   it('formats 1e6 micro-USD numbers cleanly', () => {
     expect(formatMicroUsd('105130110000000')).toBe('$105.13M');
     expect(formatMicroUsd(50_000_000)).toBe('$50.00');
     expect(formatMicroUsd(-14_250_000)).toBe('-$14.25');
+  });
+
+  it('builds janus-guard Tag 2 AssertExitUnlinkability ix with salted hashes and zero plaintext root bytes', async () => {
+    const shield = Keypair.generate().publicKey;
+    const root = new PublicKey('JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa');
+    const tokenProg = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+    const ataProg = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
+    const [rootAta] = PublicKey.findProgramAddressSync(
+      [root.toBytes(), tokenProg.toBytes(), USDC_MINT_PK.toBytes()],
+      ataProg,
+    );
+    const salt = new Uint8Array(32);
+    salt.fill(0x5a);
+
+    const ix = await buildAssertExitUnlinkabilityIx({
+      sessionSigner: shield,
+      rootPubkey: root,
+      salt,
+    });
+
+    expect(ix.programId.toBase58()).toBe(JANUS_GUARD_PROGRAM_ID);
+    expect(JANUS_GUARD_PROGRAM_ID).toBe('JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf');
+    expect(ix.keys).toHaveLength(2);
+    expect(ix.keys[0]!.pubkey.equals(shield)).toBe(true);
+    expect(ix.keys[0]!.isSigner).toBe(true);
+    expect(ix.keys[0]!.isWritable).toBe(false);
+    expect(ix.keys[1]!.pubkey.toBase58()).toBe('Sysvar1nstructions1111111111111111111111111');
+    expect(ix.keys[1]!.isSigner).toBe(false);
+    expect(ix.keys[1]!.isWritable).toBe(false);
+
+    const data = new Uint8Array(ix.data);
+    expect(data).toHaveLength(98);
+    expect(data[0]).toBe(2);
+    expect(data.slice(1, 33)).toEqual(salt);
+    expect(data[33]).toBe(2);
+
+    const sha256Salted = async (k: Uint8Array) => {
+      const pre = new Uint8Array(64);
+      pre.set(salt, 0);
+      pre.set(k, 32);
+      return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', pre));
+    };
+    expect(data.slice(34, 66)).toEqual(await sha256Salted(root.toBytes()));
+    expect(data.slice(66, 98)).toEqual(await sha256Salted(rootAta.toBytes()));
+
+    const containsBytes = (haystack: Uint8Array, needle: Uint8Array) => {
+      for (let i = 0; i <= haystack.length - needle.length; i++) {
+        let match = true;
+        for (let j = 0; j < needle.length; j++) {
+          if (haystack[i + j] !== needle[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) return true;
+      }
+      return false;
+    };
+    expect(containsBytes(data, root.toBytes())).toBe(false);
+    expect(containsBytes(data, rootAta.toBytes())).toBe(false);
+  });
+
+  it('encrypts note backups with zero plaintext addresses or blindings and blocks wrong Shield keys', async () => {
+    const vk = crypto.getRandomValues(new Uint8Array(32));
+    const wrongVk = crypto.getRandomValues(new Uint8Array(32));
+    const sampleNotes = [
+      {
+        ownerPubkey: 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa',
+        amountMicro: '5000000',
+        blinding: 'super_secret_blinding_987654321',
+        index: 109812,
+        mintAddress: USDC_MINT_PK.toBase58(),
+        commitment: 'comm_secret_abc123',
+        encryptedHex: 'deadbeef01',
+        depositSignature: '63zNtog5W6tAQhaFbYDqoJSncUF7xGBNtZDARW7kWCqhm',
+        createdAtUnix: 1796500000,
+      },
+    ];
+
+    const encEnv = await encryptNotesBackup(sampleNotes, vk, 'root');
+    const serialized = JSON.stringify(encEnv);
+    expect(encEnv.schema).toBe(NOTES_BACKUP_SCHEMA);
+    expect(encEnv.version).toBe(3);
+    expect(encEnv.scope).toBe('root');
+    expect(serialized).not.toContain('JAnuSCo5');
+    expect(serialized).not.toContain('super_secret_blinding_987654321');
+    expect(serialized).not.toContain('comm_secret_abc123');
+    expect(serialized).not.toContain('63zNtog5');
+    expect(serialized).not.toContain('5000000');
+
+    const restored = await decryptNotesBackup(encEnv, vk);
+    expect(restored).toEqual(sampleNotes);
+    await expect(decryptNotesBackup(encEnv, wrongVk)).rejects.toThrow();
+  });
+
+  it('builds janus-guard Tag 1 AnchorReceipt PDA ix with 82-byte payload and deterministic seed', () => {
+    const shield = Keypair.generate().publicKey;
+    const commitHex = '11'.repeat(32);
+    const rootHex = '22'.repeat(32);
+    const nonce = 42n;
+
+    const { ix, receiptPda } = buildAnchorReceiptIx({
+      sessionSigner: shield,
+      nonce,
+      commitmentHashHex: commitHex,
+      associationSetRootHex: rootHex,
+      venueId: 1,
+      issuedAtUnix: 1796700000,
+    });
+
+    expect(ix.programId.toBase58()).toBe(JANUS_GUARD_PROGRAM_ID);
+    expect(ix.keys).toHaveLength(3);
+    expect(ix.keys[0]!.pubkey.equals(shield)).toBe(true);
+    expect(ix.keys[0]!.isSigner).toBe(true);
+    expect(ix.keys[0]!.isWritable).toBe(true);
+    expect(ix.keys[1]!.pubkey.equals(receiptPda)).toBe(true);
+    expect(ix.keys[1]!.isWritable).toBe(true);
+    expect(ix.keys[2]!.pubkey.toBase58()).toBe('11111111111111111111111111111111');
+
+    const data = new Uint8Array(ix.data);
+    expect(data).toHaveLength(82);
+    expect(data[0]).toBe(1);
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    expect(view.getBigUint64(1, true)).toBe(42n);
+    expect(Buffer.from(data.slice(9, 41)).toString('hex')).toBe(commitHex);
+    expect(Buffer.from(data.slice(41, 73)).toString('hex')).toBe(rootHex);
+    expect(data[73]).toBe(1);
+    expect(view.getBigInt64(74, true)).toBe(1796700000n);
   });
 });

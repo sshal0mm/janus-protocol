@@ -118,6 +118,14 @@ pub trait SolanaClusterRpc: Send + Sync {
 
     async fn get_account_info_base64(&self, address: &str) -> Result<Option<Vec<u8>>, RpcError>;
 
+    async fn get_multiple_accounts_exists(&self, addresses: &[String]) -> Result<Vec<bool>, RpcError> {
+        let mut out = Vec::with_capacity(addresses.len());
+        for addr in addresses {
+            out.push(self.get_account_info_base64(addr).await?.is_some());
+        }
+        Ok(out)
+    }
+
     async fn simulate_transaction_base64(
         &self,
         tx_base64: &str,
@@ -335,6 +343,34 @@ impl SolanaClusterRpc for HttpSolanaRpcPool {
             .decode(b64)
             .map_err(|e| RpcError::ParseError(format!("base64 decode error: {e}")))?;
         Ok(Some(bytes))
+    }
+
+    async fn get_multiple_accounts_exists(&self, addresses: &[String]) -> Result<Vec<bool>, RpcError> {
+        if addresses.is_empty() {
+            return Ok(vec![]);
+        }
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getMultipleAccounts",
+            "params": [
+                addresses,
+                { "encoding": "base64", "commitment": "confirmed" }
+            ]
+        });
+        let result = self.call_with_failover(&payload).await?;
+        let arr = result
+            .get("value")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| RpcError::ParseError("missing getMultipleAccounts value array".into()))?;
+        if arr.len() != addresses.len() {
+            return Err(RpcError::ParseError(format!(
+                "getMultipleAccounts returned {} entries for {} addresses",
+                arr.len(),
+                addresses.len()
+            )));
+        }
+        Ok(arr.iter().map(|v| !v.is_null()).collect())
     }
 
     async fn simulate_transaction_base64(

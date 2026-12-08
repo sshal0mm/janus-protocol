@@ -132,6 +132,24 @@ impl PrivacyCashProxy {
         Self::read_json(resp).await
     }
 
+    pub async fn check_utxo_indexed(
+        &self,
+        encrypted_output_hex: &str,
+        token: Option<&str>,
+    ) -> Result<Value, PrivacyProxyError> {
+        let mut req = self
+            .client
+            .get(format!("{}/utxos/check/{}", self.base_url, encrypted_output_hex.trim()));
+        if let Some(tok) = token.filter(|t| !t.trim().is_empty() && t.trim() != "sol") {
+            req = req.query(&[("token", tok.trim())]);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| PrivacyProxyError::Http(e.to_string()))?;
+        Self::read_json(resp).await
+    }
+
     pub async fn relay_deposit(&self, is_spl: bool, body: &Value) -> Result<Value, PrivacyProxyError> {
         let path = if is_spl { "/deposit/spl" } else { "/deposit" };
         let resp = self

@@ -1,6 +1,48 @@
 pub mod jupiter;
 pub mod world;
 
+/// Bounded retry for venue rate limits. Retries only 429 and 503: the venue says it did not
+/// process the request, so a retry is safe even for order submission (no double execution).
+/// At most two retries, backoff 300ms then 900ms (+ jitter), honoring `Retry-After` up to 2s.
+#[async_trait::async_trait]
+pub trait SendRetrying {
+    async fn send_retrying(self) -> Result<reqwest::Response, reqwest::Error>;
+}
+
+#[async_trait::async_trait]
+impl SendRetrying for reqwest::RequestBuilder {
+    async fn send_retrying(self) -> Result<reqwest::Response, reqwest::Error> {
+        const MAX_RETRIES: u32 = 2;
+        let mut attempt = 0u32;
+        let mut current = self;
+        loop {
+            let spare = current.try_clone();
+            let resp = current.send().await?;
+            let status = resp.status().as_u16();
+            let retryable = status == 429 || status == 503;
+            let Some(next) = spare.filter(|_| retryable && attempt < MAX_RETRIES) else {
+                return Ok(resp);
+            };
+            let retry_after_ms = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(|s| (s * 1000).min(2000));
+            let jitter = (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+                % 150) as u64;
+            let backoff = retry_after_ms.unwrap_or(300 * 3u64.pow(attempt)) + jitter;
+            tracing::warn!(status, attempt = attempt + 1, backoff_ms = backoff, url = %resp.url().path(), "venue rate-limited; retrying");
+            tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+            attempt += 1;
+            current = next;
+        }
+    }
+}
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,8 +58,14 @@ pub struct NormalizedMarket {
     pub no_mint: Option<String>,
     pub yes_bid_bps: Option<u16>,
     pub yes_ask_bps: Option<u16>,
+    pub no_bid_bps: Option<u16>,
+    pub no_ask_bps: Option<u16>,
     pub volume_micro_usd: u64,
     pub close_time_unix: Option<i64>,
+    pub rules_primary: Option<String>,
+    pub rules_secondary: Option<String>,
+    pub resolve_at_unix: Option<i64>,
+    pub image_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,10 +73,20 @@ pub struct NormalizedEvent {
     pub venue: String,
     pub event_id: String,
     pub title: String,
+    pub subtitle: Option<String>,
     pub category: String,
     pub is_live: bool,
     pub volume_micro_usd: u64,
     pub volume_24h_micro_usd: u64,
+    pub close_time_unix: Option<i64>,
+    /// When the event opened for trading (drives the "New" feed). None when the venue omits it.
+    #[serde(default)]
+    pub open_time_unix: Option<i64>,
+    /// When the game/event itself starts (kickoff), if the venue says. Drives "Upcoming".
+    #[serde(default)]
+    pub starts_at_unix: Option<i64>,
+    pub close_condition: Option<String>,
+    pub rules_pdf: Option<String>,
     pub image_url: Option<String>,
     pub markets: Vec<NormalizedMarket>,
 }
@@ -187,6 +245,12 @@ impl PredictionRegistry {
         &self.jupiter
     }
 
+    pub fn world_adapter(&self) -> Result<&world::WorldAdapter, PredictionError> {
+        self.world
+            .as_deref()
+            .ok_or_else(|| PredictionError::VenueDisabled("world".into()))
+    }
+
     pub fn get(&self, venue_id: &str) -> Result<Arc<dyn PredictionVenue>, PredictionError> {
         match venue_id.trim().to_ascii_lowercase().as_str() {
             "jupiter_prediction" | "jupiter" => Ok(self.jupiter.clone()),
@@ -199,16 +263,100 @@ impl PredictionRegistry {
         }
     }
 
+    /// Search every enabled venue with its native search endpoint. A venue that fails is
+    /// skipped so one outage never blanks the palette.
+    pub async fn search_all_events(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<NormalizedEvent>, PredictionError> {
+        let jup = self.jupiter.search_events(query, limit);
+        let (jup, world) = match &self.world {
+            Some(w) => {
+                let (j, w) = tokio::join!(jup, w.search_events(query, limit));
+                (j, w.ok())
+            }
+            None => (jup.await, None),
+        };
+        let mut events = match (jup, &world) {
+            (Ok(e), _) => e,
+            (Err(e), None) => return Err(e),
+            (Err(_), Some(_)) => Vec::new(),
+        };
+        events.extend(world.unwrap_or_default());
+        Ok(events)
+    }
+
+    /// One page of a home-feed section ("trending" | "live" | "upcoming" | "new") from every
+    /// enabled venue, concurrently. A venue that fails is skipped (logged) unless all fail.
+    /// Returns each venue's page separately so the caller can merge and say whether more exist.
+    pub async fn list_section(
+        &self,
+        section: &str,
+        category: Option<&str>,
+        start: usize,
+        limit: usize,
+    ) -> Result<Vec<(String, Vec<NormalizedEvent>, bool)>, PredictionError> {
+        let jup = self.jupiter.list_section(section, category, start, limit);
+        let (jup, world) = match &self.world {
+            Some(w) => {
+                let (j, w) = tokio::join!(jup, w.list_section(section, category, start, limit));
+                (j, Some(w))
+            }
+            None => (jup.await, None),
+        };
+        let mut out = Vec::new();
+        let mut last_err = None;
+        for (venue, res) in [("jupiter_prediction", Some(jup)), ("world", world)] {
+            match res {
+                Some(Ok((ev, more))) => out.push((venue.to_string(), ev, more)),
+                Some(Err(e)) => {
+                    tracing::warn!(venue, section, error = %e, "venue section failed; serving others");
+                    last_err = Some(e);
+                }
+                None => {}
+            }
+        }
+        match (out.is_empty(), last_err) {
+            (true, Some(e)) => Err(e),
+            _ => Ok(out),
+        }
+    }
+
     pub async fn list_all_events(
         &self,
         limit_per_venue: usize,
     ) -> Result<Vec<NormalizedEvent>, PredictionError> {
-        let mut events = self.jupiter.list_events(limit_per_venue).await?;
-        if let Some(w) = &self.world {
-            if let Ok(mut world_events) = w.list_events(limit_per_venue).await {
-                events.append(&mut world_events);
+        // Degrade gracefully: query venues concurrently and keep whatever succeeds. Only when
+        // every enabled venue fails is it an error.
+        let jup = self.jupiter.list_events(limit_per_venue);
+        let (jup, world) = match &self.world {
+            Some(w) => {
+                let (j, w) = tokio::join!(jup, w.list_events(limit_per_venue));
+                (j, Some(w))
+            }
+            None => (jup.await, None),
+        };
+        let mut events = Vec::new();
+        let mut last_err = None;
+        match jup {
+            Ok(mut e) => events.append(&mut e),
+            Err(e) => {
+                tracing::warn!(venue = "jupiter_prediction", error = %e, "venue list failed; serving others");
+                last_err = Some(e);
             }
         }
-        Ok(events)
+        match world {
+            Some(Ok(mut e)) => events.append(&mut e),
+            Some(Err(e)) => {
+                tracing::warn!(venue = "world", error = %e, "venue list failed; serving others");
+                last_err = Some(e);
+            }
+            None => {}
+        }
+        match (events.is_empty(), last_err) {
+            (true, Some(e)) => Err(e),
+            _ => Ok(events),
+        }
     }
 }

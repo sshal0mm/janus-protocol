@@ -1352,6 +1352,7 @@ name = "janus-guard-tests"
 version = "0.1.0"
 dependencies = [
  "litesvm",
+ "sha2 0.10.9",
  "solana-address 2.8.0",
  "solana-instruction 3.5.1",
  "solana-instruction-error",

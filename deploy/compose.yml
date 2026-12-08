@@ -1,0 +1,66 @@
+name: janus
+
+x-common: &common
+  restart: unless-stopped
+  networks: [janus]
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  api:
+    <<: *common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+    container_name: janus_api
+    image: janus-api
+    env_file:
+      - .env
+    environment:
+      BIND_HOST: 0.0.0.0
+      PORT: "8080"
+      JANUS_DB_PATH: /data/janus.db
+      ALLOWED_ORIGINS: https://janus.sshal0mm.dev
+    volumes:
+      - ./data:/data
+
+  web:
+    <<: *common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: site
+      args:
+        NUXT_PUBLIC_API_BASE: https://janus.sshal0mm.dev
+    container_name: janus_web
+    image: janus-web
+    depends_on: [api]
+    environment:
+      NUXT_PUBLIC_API_BASE: https://janus.sshal0mm.dev
+
+  edge:
+    <<: *common
+    image: nginx:1.27.3-alpine
+    container_name: janus_edge
+    depends_on: [api, web]
+    ports:
+      - "127.0.0.1:18088:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+  cloudflared:
+    <<: *common
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.10.3
+    container_name: janus_tunnel
+    depends_on: [edge]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+networks:
+  janus: {}

@@ -35,9 +35,9 @@ pub enum BucketDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum ExitPolicyError {
-    #[error("Direct withdrawal back to the funding root wallet is forbidden to preserve unlinkability")]
+    #[error("Use a fresh wallet. Sending back to your connected wallet links them on-chain.")]
     DirectRootExitForbidden,
-    #[error("Withdrawal destination matches a wallet already clustered with the root wallet: {0}")]
+    #[error("Use a fresh wallet. This address is already linked to your connected wallet: {0}")]
     ClusteredExitForbidden(String),
     #[error("Invalid Solana recipient address: {0}")]
     InvalidRecipient(String),

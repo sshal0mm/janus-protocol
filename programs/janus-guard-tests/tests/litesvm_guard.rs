@@ -1,4 +1,5 @@
 use litesvm::LiteSVM;
+use sha2::{Digest, Sha256};
 use solana_address::Address;
 use solana_instruction::{account_meta::AccountMeta, Instruction};
 use solana_instruction_error::InstructionError;
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 
 const RECEIPT_SEED: &[u8] = b"janus_receipt";
 const ERR_FORBIDDEN_ROOT_EXIT_LINK: u32 = 0x6001;
-const ERR_PRICE_OUT_OF_BOUNDS: u32 = 0x6002;
+const ERR_INVALID_HASH_LIST: u32 = 0x6002;
 
 fn guard_so_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -29,6 +30,13 @@ fn setup_svm_with_guard() -> (LiteSVM, Address, Keypair) {
     let session = Keypair::new();
     svm.airdrop(&session.pubkey(), 2_000_000_000).unwrap();
     (svm, program_id, session)
+}
+
+fn salted_hash(salt: &[u8; 32], key: &Address) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(salt);
+    h.update(key.as_ref());
+    h.finalize().into()
 }
 
 fn build_anchor_receipt_ix(
@@ -60,22 +68,19 @@ fn build_anchor_receipt_ix(
     }
 }
 
-fn build_assert_guard_ix(
+fn build_salted_guard_ix(
     program_id: Address,
     session: Address,
-    forbidden_root: Address,
-    max_div_bps: u16,
-    min_price_micro: u64,
-    max_price_micro: u64,
-    observed_price_micro: u64,
+    salt: [u8; 32],
+    forbidden: &[Address],
 ) -> Instruction {
-    let mut data = Vec::with_capacity(59);
+    let mut data = Vec::with_capacity(34 + forbidden.len() * 32);
     data.push(2u8);
-    data.extend_from_slice(forbidden_root.as_ref());
-    data.extend_from_slice(&max_div_bps.to_le_bytes());
-    data.extend_from_slice(&min_price_micro.to_le_bytes());
-    data.extend_from_slice(&max_price_micro.to_le_bytes());
-    data.extend_from_slice(&observed_price_micro.to_le_bytes());
+    data.extend_from_slice(&salt);
+    data.push(forbidden.len() as u8);
+    for addr in forbidden {
+        data.extend_from_slice(&salted_hash(&salt, addr));
+    }
 
     Instruction {
         program_id,
@@ -128,22 +133,24 @@ fn anchor_receipt_writes_immutable_commitment_pda_under_15k_cu() {
 }
 
 #[test]
-fn assert_exit_guard_passes_for_fresh_destination_and_valid_price() {
+fn assert_exit_guard_passes_for_fresh_destination_with_salted_hashes() {
     let (mut svm, program_id, session) = setup_svm_with_guard();
     let forbidden_root = Address::new_unique();
+    let root_usdc_ata = Address::new_unique();
     let fresh_dest = Address::new_unique();
+    let salt = [0x42u8; 32];
 
-    let guard_ix = build_assert_guard_ix(
+    let guard_ix = build_salted_guard_ix(
         program_id,
         session.pubkey(),
-        forbidden_root,
-        300,
-        54_000_000,
-        57_000_000,
-        55_500_000,
+        salt,
+        &[forbidden_root, root_usdc_ata],
     );
-    let xfer_ix = transfer(&session.pubkey(), &fresh_dest, 10_000_000);
+    // Verify neither forbidden_root nor root_usdc_ata appears in plaintext anywhere in the guard IX.
+    assert!(!guard_ix.data.windows(32).any(|w| w == forbidden_root.as_ref()));
+    assert!(!guard_ix.accounts.iter().any(|m| m.pubkey == forbidden_root || m.pubkey == root_usdc_ata));
 
+    let xfer_ix = transfer(&session.pubkey(), &fresh_dest, 10_000_000);
     let tx = Transaction::new(
         &[&session],
         Message::new(&[guard_ix, xfer_ix], Some(&session.pubkey())),
@@ -151,26 +158,19 @@ fn assert_exit_guard_passes_for_fresh_destination_and_valid_price() {
     );
     let meta = svm
         .send_transaction(tx)
-        .expect("Fresh destination exit with bounded price must pass");
-    println!("AssertExitUnlinkability CU consumed: {}", meta.compute_units_consumed);
+        .expect("Fresh destination exit with salted forbidden hashes must pass");
+    println!("AssertExitUnlinkability (salted SHA-256) CU consumed: {}", meta.compute_units_consumed);
     assert!(meta.compute_units_consumed < 10_000);
     assert_eq!(svm.get_account(&fresh_dest).unwrap().lamports, 10_000_000);
 }
 
 #[test]
-fn assert_exit_guard_atomically_reverts_direct_root_transfer() {
+fn assert_exit_guard_atomically_reverts_direct_root_transfer_via_salted_hash() {
     let (mut svm, program_id, session) = setup_svm_with_guard();
     let forbidden_root = Address::new_unique();
+    let salt = [0x11u8; 32];
 
-    let guard_ix = build_assert_guard_ix(
-        program_id,
-        session.pubkey(),
-        forbidden_root,
-        300,
-        54_000_000,
-        57_000_000,
-        55_500_000,
-    );
+    let guard_ix = build_salted_guard_ix(program_id, session.pubkey(), salt, &[forbidden_root]);
     let illegal_xfer = transfer(&session.pubkey(), &forbidden_root, 10_000_000);
 
     let tx = Transaction::new(
@@ -180,7 +180,7 @@ fn assert_exit_guard_atomically_reverts_direct_root_transfer() {
     );
     let err = svm
         .send_transaction(tx)
-        .expect_err("Direct transfer to forbidden_root must fail atomically");
+        .expect_err("Direct transfer to hashed forbidden root must fail atomically");
     assert_eq!(
         err.err,
         TransactionError::InstructionError(0, InstructionError::Custom(ERR_FORBIDDEN_ROOT_EXIT_LINK))
@@ -189,31 +189,31 @@ fn assert_exit_guard_atomically_reverts_direct_root_transfer() {
 }
 
 #[test]
-fn assert_exit_guard_atomically_reverts_price_out_of_bounds() {
+fn assert_exit_guard_reverts_spl_ata_exit_via_salted_hash_without_exposing_ata() {
     let (mut svm, program_id, session) = setup_svm_with_guard();
     let forbidden_root = Address::new_unique();
+    let root_usdc_ata = Address::new_unique();
+    let salt = [0x77u8; 32];
 
-    let guard_ix = build_assert_guard_ix(
+    let guard_ix = build_salted_guard_ix(
         program_id,
         session.pubkey(),
-        forbidden_root,
-        300,
-        54_000_000,
-        57_000_000,
-        62_000_000, // spike above upper bound!
+        salt,
+        &[forbidden_root, root_usdc_ata],
     );
+    let sneaky_ata_xfer = transfer(&session.pubkey(), &root_usdc_ata, 5_000_000);
 
     let tx = Transaction::new(
         &[&session],
-        Message::new(&[guard_ix], Some(&session.pubkey())),
+        Message::new(&[guard_ix, sneaky_ata_xfer], Some(&session.pubkey())),
         svm.latest_blockhash(),
     );
     let err = svm
         .send_transaction(tx)
-        .expect_err("Price spike must abort guard instruction");
+        .expect_err("Exit touching hashed forbidden ATA must fail atomically");
     assert_eq!(
         err.err,
-        TransactionError::InstructionError(0, InstructionError::Custom(ERR_PRICE_OUT_OF_BOUNDS))
+        TransactionError::InstructionError(0, InstructionError::Custom(ERR_FORBIDDEN_ROOT_EXIT_LINK))
     );
 }
 
@@ -226,7 +226,6 @@ fn anchor_receipt_survives_1_lamport_prefund_dos() {
         &program_id,
     );
 
-    // Attacker prefunds the receipt PDA with 1,000,000 lamports (rent-exempt for 0 bytes) to break naive CreateAccount!
     svm.airdrop(&receipt_pda, 1_000_000).unwrap();
 
     let ix = build_anchor_receipt_ix(
@@ -255,63 +254,50 @@ fn anchor_receipt_survives_1_lamport_prefund_dos() {
 }
 
 #[test]
-fn assert_exit_guard_reverts_spl_ata_exit_via_extra_forbidden_account() {
+fn assert_exit_guard_rejects_empty_or_oversized_hash_list() {
     let (mut svm, program_id, session) = setup_svm_with_guard();
-    let forbidden_root = Address::new_unique();
-    let root_usdc_ata = Address::new_unique();
+    let salt = [0x99u8; 32];
 
-    let mut guard_ix = build_assert_guard_ix(
-        program_id,
-        session.pubkey(),
-        forbidden_root,
-        300,
-        54_000_000,
-        57_000_000,
-        55_500_000,
-    );
-    // Trailing accounts act as additional forbidden exit addresses (e.g. derived ATAs).
-    guard_ix.accounts.push(AccountMeta::new_readonly(root_usdc_ata, false));
-
-    let sneaky_ata_xfer = transfer(&session.pubkey(), &root_usdc_ata, 5_000_000);
-    let tx = Transaction::new(
+    let empty_ix = build_salted_guard_ix(program_id, session.pubkey(), salt, &[]);
+    let tx_empty = Transaction::new(
         &[&session],
-        Message::new(&[guard_ix, sneaky_ata_xfer], Some(&session.pubkey())),
+        Message::new(&[empty_ix], Some(&session.pubkey())),
         svm.latest_blockhash(),
     );
-    let err = svm
-        .send_transaction(tx)
-        .expect_err("Exit touching forbidden derived ATA must fail atomically");
     assert_eq!(
-        err.err,
-        TransactionError::InstructionError(0, InstructionError::Custom(ERR_FORBIDDEN_ROOT_EXIT_LINK))
+        svm.send_transaction(tx_empty).unwrap_err().err,
+        TransactionError::InstructionError(0, InstructionError::Custom(ERR_INVALID_HASH_LIST))
+    );
+
+    let five = vec![Address::new_unique(); 5];
+    let oversized_ix = build_salted_guard_ix(program_id, session.pubkey(), salt, &five);
+    let tx_over = Transaction::new(
+        &[&session],
+        Message::new(&[oversized_ix], Some(&session.pubkey())),
+        svm.latest_blockhash(),
+    );
+    assert_eq!(
+        svm.send_transaction(tx_over).unwrap_err().err,
+        TransactionError::InstructionError(0, InstructionError::Custom(ERR_INVALID_HASH_LIST))
     );
 }
 
 #[test]
-fn assert_exit_guard_reverts_inverted_price_band_or_wide_divergence() {
+fn assert_exit_guard_rejects_invalid_instructions_sysvar() {
     let (mut svm, program_id, session) = setup_svm_with_guard();
-    let forbidden_root = Address::new_unique();
-
-    // Band width exceeds 2x max_divergence_bps (300 bps => max 600 bps width, here ~1800 bps).
-    let wide_guard = build_assert_guard_ix(
+    let fake_sysvar = Address::new_unique();
+    let mut bad_ix = build_salted_guard_ix(
         program_id,
         session.pubkey(),
-        forbidden_root,
-        300,
-        45_000_000,
-        65_000_000,
-        55_000_000,
+        [0x55u8; 32],
+        &[Address::new_unique()],
     );
+    bad_ix.accounts[1] = AccountMeta::new_readonly(fake_sysvar, false);
+
     let tx = Transaction::new(
         &[&session],
-        Message::new(&[wide_guard], Some(&session.pubkey())),
+        Message::new(&[bad_ix], Some(&session.pubkey())),
         svm.latest_blockhash(),
     );
-    let err = svm
-        .send_transaction(tx)
-        .expect_err("Overly wide divergence band must revert");
-    assert_eq!(
-        err.err,
-        TransactionError::InstructionError(0, InstructionError::Custom(ERR_PRICE_OUT_OF_BOUNDS))
-    );
+    assert!(svm.send_transaction(tx).is_err());
 }

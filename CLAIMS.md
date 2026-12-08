@@ -1,51 +1,125 @@
-# Janus Measured Claims & Disclosures
+# Measured Claims (`CLAIMS.md`)
 
-Every number in this document comes from a directly executed local check, benchmark, browser run, or live read-only mainnet probe run on **Dec 5, 2026**. Zero speculative, unverified, or unexecuted claims are included.
+Every measurement below comes directly from running production endpoints, Solana mainnet transactions/simulations, unit/SBF test suites, or Chromium browser runs on **Dec 5-8, 2026**. Zero projections.
 
 ---
 
-## 1. Directly Measured Benchmarks & Test Results
+## 1. Live Production Deployment (`https://janus.sshal0mm.dev`, Dec 6, 2026)
 
-| Metric | Measured Result | Exact Verification Command |
+- **Stack running in isolated Docker on `nulllabs` (`janus_api`, `janus_web`, `janus_edge`, `janus_tunnel`):**
+  - `GET /api/health` → `HTTP 200` (`service: "janus-api"`, `prediction_venues: ["jupiter_prediction", "world"]`, `world_enabled: true`, `ofac_sol_count: 4`).
+  - `GET /api/phoenix/markets` → `HTTP 200` (**`115`** live Phoenix perpetual markets served over gzip/brotli + live WS L2 stream).
+  - `GET /api/phoenix/sparks?symbols=SOL,BTC` → `HTTP 200` (`24` hourly candles per symbol).
+  - `GET /api/exec/context` → `HTTP 200` (warm Solana blockhash refreshed every `2s` + live priority fee `cu_price_micro_lamports`).
+  - `GET /api/predictions/feed?section=trending&limit=5` → `HTTP 200` (`10` live events across Jupiter Prediction and World).
+  - Production frontend routes (`/`, `/perps`, `/perps/SOL`, `/predictions`, `/portfolio`, `/proof`) → all **`6 / 6` `HTTP 200`**.
+  - `HEAD /circuits/transaction2.wasm` → `HTTP 200` (`3,208,099` bytes served cleanly).
+
+---
+
+## 2. Live Mainnet Simulation Suite (`node scripts/mainnet_sim_e2e.mjs`, Dec 6, 2026)
+
+All seven flows below were built end-to-end by `janus-api`, serialized in exact browser `VersionedTransaction` wire format, and executed against live Solana mainnet accounts via Helius `simulateTransaction` (`sigVerify: false`, `replaceRecentBlockhash: true`, `$0.00` spent):
+
+- **Fresh Shield Registration (`32` positions) + Native Ember Deposit (`$20`) + Instant Withdraw (`$10`):**
+  - Unregistered EOA stand-in (`71mU…LJz9`) → `err: null`, **`101,568 CU`**, **`1,147 / 1,232 B`**.
+  - Verified logs: `Trader registered successfully with 32 max positions`, capability toggles enabled (`PlaceLimitOrder`, `PlaceMarketOrder`, `RiskReducingTrade`).
+- **Phoenix Eternal Isolated Market Long (`SOL`, `$10` margin):**
+  - Registered retail trader (`67R4…Hzs7`, `0.17 SOL` @ `$57.40`) → `err: null`, **`561,409 CU`**, **`722 / 1,232 B`**.
+  - Verified logs: `ReallocTrader`, `Synced fee tier for child trader`, `Transfer Collateral`, `after settle funding`.
+- **Phoenix Eternal Isolated Market Long + Atomic On-Chain TP & SL:**
+  - `0.17 SOL` (`TP $66.01`, `SL $51.66` with `2%` IOC execution buffer) → `err: null`, **`622,796 CU`**, **`856 / 1,232 B`**.
+- **Phoenix Eternal Native Withdraw + Instant Ember Unwrap (`$5.00 USDC`):**
+  - Registered retail trader (`67R4…Hzs7`) → `err: null`, **`350,581 CU`**, **`890 / 1,232 B`**.
+  - Verified logs: `Withdraw request processed successfully: 5000000`, `Transferring 5000000 tokens from global vault`.
+- **Jupiter Prediction YES Buy (`POLY-1339768`, `$6.00`):**
+  - → `err: null`, **`98,084 CU`**, **`855 / 1,232 B`**, logs: `CreateIdempotent`, `Instruction: RouteV2`.
+- **World Prediction YES Buy (`WXLIG-26DEC061515RMADABIL-ABIL`, `$2.00`):**
+  - → `err: null`, **`471,317 CU`**, **`1,133 / 1,232 B`**, logs: `Instruction: Swap`, `Initialize the associated token account`.
+- **Shield Compliance Refusal + Unlinkable SOL / SPL USDC Exits:**
+  - `POST /api/compliance/exit-check`: `HTTP 200` for distinct exit addresses, **`HTTP 403`** refused on direct exit back to source wallet.
+  - `0.01 SOL` transfer → `err: null`, **`450 CU`**, **`269 / 1,232 B`**.
+  - `$5.00 USDC` transfer + idempotent ATA creation → `err: null`, **`15,394 CU`**, **`437 / 1,232 B`**.
+
+*(Re-verified on Dec 8, 2026 via `node scripts/mainnet_sim_e2e.mjs`: `7/7` PASS locally from a non-US IP, exit code `0`, `err: null` on first trader candidate; from the US-hosted Ashburn server, Jupiter Prediction `POLY-*` order creation returns `HTTP 451 prediction_region_restricted` due to upstream Polymarket geo-policy while Phoenix, World, and Shield exits pass `err: null`. Live user-signed Phoenix Eternal Perps + 1-click Gas Swap + Privacy Cash + World buy/sell + Shield exit + `janus-guard` deploy/exit/PDA mainnet receipts (`19` total txs) are recorded in Section 5 below.)*
+
+---
+
+## 3. Pinocchio SBF Guard, Browser ZK Proving & Test Suites
+
+| Measurement | Verified Output | Exact Command |
 | :--- | :--- | :--- |
-| **Pinocchio Guard Binary (`janus_guard.so`)** | **`15,928` bytes**, built with `cargo-build-sbf 4.5.0` (`no_std`, LTO) | `cargo-build-sbf --manifest-path programs/janus-guard/Cargo.toml` |
-| **Pinocchio SBF Compute Units (`LiteSVM 0.18.3`)** | `AssertExitUnlinkability`: **`558` CU**; `AnchorReceipt`: **`3,096` CU** (`5,388` CU on prefunded PDA DoS recovery); **`7 / 7` tests passing** (incl. `0x6001` root + ATA exit reverts and `0x6002` price bounds revert) | `cargo test --manifest-path programs/janus-guard-tests/Cargo.toml -- --nocapture` |
-| **Groth16 Client Proving (`transaction2.wasm` + `zkey`)** | **`2,474 ms`** live inside Chromium WebWorker (`Generate Groth16 Proof`), **`7` public signals** (`bn128`), and **`2,770 ms`** prove / **`9 ms`** verify in Node CLI spike gate | Browser UI (`Janus Engine -> Shield & Prove`) & `node scripts/spike_gate.mjs` |
-| **Rust Workspace Tests (`5` crates)** | **`18 passed, 0 failed`** (`janus-core` 5, `janus-solana` 3, `janus-auditor` 3, `janus-venues` 6, `janus-api` 1 integration) + live Borsh decode test (`#[ignore]`) | `cargo test --workspace` & `cargo test -p janus-solana -- --ignored` |
-| **Live Mainnet Jupiter Perps Borsh Decode** | Decoded live `Pool` (`6` custodies, `aum_usd = 554537592726314`) and `SOL Custody` (`decimals = 9`, `increase_bps = 6`, `decrease_bps = 6`, `max_leverage = 5000000`) | `cargo test -p janus-solana -- --ignored --nocapture` |
-| **Privacy Cash Dual-Tree Live State** | SOL tree `nextIndex = 917,630+`, USDC tree `nextIndex = 109,776+`, `withdraw_fee_rate = 0.0035` (`0.35%`), rent `0.006 SOL` / `~\$0.34 USDC`, CORS `OPTIONS 204` / `GET 200` | `node scripts/spike_gate.mjs` & `GET /api/privacy/telemetry` |
-| **Frontend Privacy Engine (`Vitest`) + Build** | **`8 / 8` Vitest specs** (`1.05s`), including byte-for-byte HKDF parity with Rust `janus_core::derive_viewing_key` and client-side `XChaCha20-Poly1305` + `Ed25519` attestation; `nuxt typecheck` **`0` errors**, `nuxt build` **`4.70s`** client bundle | `pnpm --dir frontend test && pnpm --dir frontend typecheck && pnpm --dir frontend build` |
-| **Refusal & Gate Checks** | Real OFAC SOL `42RL...yoHi` → `403`, direct root exit → `403`, `< \$5.00` prediction buy → `400`, oracle `>3.0%` divergence → `409` | `./scripts/verify_proof_pack.sh` |
+| **Pinocchio SBF Binary (`janus_guard.so`)** | **`5,816` bytes** (`no_std`, `opt-level = "z"`, fat LTO, `strip`, `0.03126 SOL` locked rent at `5,080` lamports/byte) | `cargo-build-sbf --manifest-path programs/janus-guard/Cargo.toml` |
+| **Pinocchio `LiteSVM 0.18.3` Suite** | `AssertExitUnlinkability` (salted SHA-256 `sol_sha256`, zero plaintext root on-chain): **`848 CU`** (`0x6001` root/ATA revert); `AnchorReceipt`: **`7,123 CU`** (`8,623 CU` prefunded DoS recovery); **`7 / 7` passing** | `cargo test --manifest-path programs/janus-guard-tests/Cargo.toml -- --nocapture` |
+| **Browser Groth16 Proving (`transaction2.wasm`)** | **`2,474 ms`** live inside Chromium WebWorker (`7` bn128 public signals); Node CLI: **`2,770 ms`** prove / **`9 ms`** verify | Browser `Shield` flow & `node scripts/spike_gate.mjs` |
+| **Rust Workspace (`5` crates)** | **`35 passed, 0 failed, 1 ignored`** (`janus-api` 14 incl. Ember/Phoenix PDA, Privacy Cash ALT/nullifier routes, `451` region mapping, & OFAC builder blocks; `auditor` 7, `core` 5, `solana` 3 + 1 live `#[ignore]`, `venues` 6) | `cargo test --workspace` |
+| **Frontend Test, Typecheck & Bundle** | **`15 / 15` Vitest specs** (HKDF parity + Privacy Cash V2 browser engine/Borsh/Groth16 serialization + multi-note persistence + `XChaCha20-Poly1305` encrypted split backups & `Ed25519` + `janus-guard` Tag 1 & Tag 2 builders), `nuxt typecheck` **`0` errors**, entry chunk **`264.56 kB`** (`97.85 kB` gzip) | `pnpm --dir frontend test && pnpm --dir frontend typecheck && pnpm --dir frontend build` |
+| **Refusal & Gate Checks (`:18080`)** | Real OFAC SOL `42RL...yoHi` → **`403`**, root exit → **`403`**, `< $5.00` Jupiter buy → **`400`**, oracle `>3.0%` split → **`409`** | `./scripts/verify_proof_pack.sh` |
+| **Privacy Cash Mainnet Pools** | SOL tree `nextIndex = 917,630+`, USDC tree `nextIndex = 109,776+`, CORS `OPTIONS 204` / `GET 200` | `GET /api/privacy/telemetry` |
 
 ---
 
-## 2. Checked vs. Trusted Boundaries
+## 4. Fees & Trust Boundaries
 
-| Layer | Enforced Cryptographically / On-Chain (`Checked`) | Relies on Off-Chain Server or Protocol Trust (`Trusted`) |
-| :--- | :--- | :--- |
-| **Privacy Cash Pool Transfers** | BN254 Groth16 circuit enforces `extDataHash` (`SHA-256(Borsh(ExtData)) mod Fr`), nullifier uniqueness (`nullifier0 != nullifier1`), and balance conservation in `9fhQBbum...`; relayer **cannot** steal funds or swap recipients. | Privacy Cash program (`9fhQBbum...`) is upgradeable via Squads multisig `AWexibG...` and uses a 4-party Phase-2 ceremony; `api3.privacycash.org` sees client/proxy metadata, `/utxos/indices`, and `/merkle/proofv2` queries (Zigtur SDK Audit `LOW-04`/`LOW-05`), and enforces off-chain risk screening on deposits & withdrawals. |
-| **Ephemeral `Janus Vault` Recovery** | 2-Factor PBKDF2 (`210,000` rounds) + HKDF-SHA256 over domain-bound wallet signature + user Session PIN runs strictly in browser WebCrypto memory; backend receives **zero** private keys. | Users must retain access to both the root wallet software extension signing key (Ledger hardware wallets reject raw Privacy Cash `signMessage`) and their Session PIN. |
-| **Viewing Key Compliance Exports** | `XChaCha20-Poly1305` AEAD with canonical AAD + domain-separated `HKDF-SHA256` spend/view separation + `Ed25519` attestation + `X25519` ECDH auditor wrapping (`was_contributory()` checked) + optional Pinocchio `AnchorReceipt` commitment PDA. | Viewing Key JSON exports remain client-held files until shared with an auditor. |
-| **On-Chain Exit & Bounds Guard (`janus-guard`)** | `AssertExitUnlinkability` verifies top-level (non-CPI) invocation via Solana Instructions Sysvar (`558` CU) and atomically aborts (`0x6001`/`0x6002`) if any sibling instruction touches `forbidden_root` or `accounts[2..]` (derived ATAs) or `observed_price` violates bounds. `AnchorReceipt` handles prefunded PDAs safely (`Transfer`+`Allocate`+`Assign`). | Applies to client-composed Solana transactions (`AnchorReceipt` / direct sweeps / Anchor fallback); Jupiter co-signed (`instant*`) and World co-signed (`lander.world.xyz`) pre-serialized txs execute directly without prepending `janus-guard`. |
-| **Forensic Unlinkability Audit (`janus-auditor`)** | Deterministic 6-vector BFS over Solana JSON-RPC v1 (`maxSupportedTransactionVersion: 1`) inspecting static keys, writable ALT `loadedAddresses`, same-mint SPL `.owner`, `CreateATA`, `CloseAccount`, and private fee payers + SHA-256 redacted local SQLite audit log. | Bounded by RPC history depth (`max_sigs_per_node`, up to 4 paginated depth-0 pages, `max_hops = 4`) and off-chain IP isolation assumes using Janus's Rust relayer proxy / independent RPC routing. |
-
----
-
-## 3. Fees, Gas & Relayers Disclosure
-
-* **Privacy Cash Relayer (`api3.privacycash.org`):** Charges `0%` on deposit and **`0.35%` + Solana account rent** (`0.006 SOL` or `~\$0.34 USDC`) on relayed withdrawals (minimum `0.01 SOL` or `\$2.00 USDC`). Relayer gas advances for withdrawals are recovered strictly from the user's own shielded pool withdrawal.
-* **Jupiter Perps (`PERPHjGB...qQJu`):** Charges `0.06%` open/close base fee + linear price impact + dynamic hourly borrow rate + refundable SOL rent for temporary `PositionRequest` PDAs.
-* **Jupiter Prediction (`api.jup.ag/prediction/v1`):** Enforces a **`\$5.00` minimum** buy order and dynamic fee per trade (always shown upfront in order metadata); `0` fee on winning claims (`\$1.00`/contract).
-* **World (`world.xyz`, plug-and-play with `WORLD_API_KEY`):** Uses `CASH` settlement (`CASHx9KJ...PCASH`, supporting USDC/SOL auto-swap) with mandatory partial-signing and submission via `https://lander.world.xyz`.
+- **Fee Schedule:**
+  - **Phoenix Eternal (`EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih`):** `0.035%` taker / `0.005%` maker, `~0.010 SOL` one-time Shield onboarding measured live on mainnet (`0.008404 SOL` trader PDA register + `0.001518 SOL` Ember `phUSD` ATA), plus `~0.00238 SOL` first isolated position PDA rent; `~0.19%` Ember instant unwrap fee measured live on mainnet (`$2.00 -> $1.996223 USDC`); optional Janus Flight builder fee when configured.
+  - **Privacy Cash (`api3.privacycash.org`):** `0%` on deposit; `0.35%` + account rent (`~0.006 SOL` / `~$0.38 USDC`, measured live as `6,035,000` lamports / `381,225` micro-USDC) on relayed withdrawals (minimum `0.01 SOL` or `$2.00 USDC`).
+  - **Jupiter Ultra (`api.jup.ag/ultra/v1`):** Powers Janus's 1-click gasless `USDC -> SOL` Shield gas refill (`POST /api/shield/gas-swap/order` & `/execute`, `$0.25` UI minimum, works at `0.000000 SOL` using sponsored/gasless execution; measured live on mainnet at slot `478577256`: `$0.75 USDC -> +0.012008 SOL`, `~0.02%` fee).
+  - **Jupiter Prediction (`api.jup.ag/prediction/v1`):** `$5.00` minimum buy order + upfront dynamic fee; `0` fee on winning claims (`$1.00`/contract).
+  - **World (`world.xyz`):** Activated when `WORLD_API_KEY` is set (`$1.00` UI minimum); uses `CASH` settlement via partial-signing and `lander.world.xyz`, with `~0.0016 SOL` buy / `~0.0030 SOL` 2-ATA swap rent on DFlow sells.
+- **Cryptographic vs. Operational Boundaries:**
+  - **Non-custodial Shield:** Derived purely in browser WebCrypto from root wallet `signMessage` + Session PIN; backend receives zero private keys (requires wallet software `signMessage`).
+  - **Privacy Cash Pools:** Groth16 enforces `extDataHash`, nullifiers, and balance conservation on-chain (`9fhQBbum...`); Privacy Cash remains upgradeable via Squads `AWexibG...`. Once inside plaintext venues, order amounts are public at the venue level (isolated margin only is enabled in Janus).
+  - **Phoenix & Ember:** Native Rust PDA builders match `@ellipsis-labs/rise`; proxying through `janus-api` keeps user IP off Phoenix endpoints.
+  - **Forensics & Pinocchio Guard:** `janus-auditor` runs deterministic 6-vector BFS over Solana JSON-RPC v1; `janus-guard` (`5,816 B`) is deployed live on mainnet at [`JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf`](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf) (ProgramData `8RqbrgvTLFnER5BhzF8u2stzHjSBRZ3ND43EJmfBv8rp`, `0.03042412 SOL` upgradeable authority `JAnuSCo5...`), enforces salted-hash exit unlinkability in `SessionModal.vue` (`822 CU` on mainnet, `0x6001` self-exit abort, zero plaintext root pubkey on-chain), and exposes `Tag 1: AnchorReceipt` (`JANUSVK1`) in `proof.vue`. Because the Shield is a browser EOA rather than a PDA custody vault, `janus-guard` protects Janus-built exits against UI/builder defects rather than raw off-platform RPC signing.
 
 ---
 
-## 4. Mainnet Program Deploy & Next Live Steps
+## 5. Broadcasted Mainnet Signatures (Dec 6-8, 2026)
 
-`programs/janus-guard` is compiled to `programs/janus-guard/target/deploy/janus_guard.so` (`15,928` bytes) and verified in `LiteSVM` (`7/7` tests passing). Deploying it to Solana mainnet-beta requires only a funded deployer keypair (`~0.11 SOL` refundable rent):
+Executed end-to-end across **`https://janus.sshal0mm.dev`** and **`JANUsAZb…JBwf`** with real mainnet funds (`err: null` on all `19` transactions):
 
-```bash
-solana program deploy programs/janus-guard/target/deploy/janus_guard.so --url "$SOLANA_RPC_URL"
-```
+- **Root Wallet:** `JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa`
+- **Derived Shield:** `2yJpvykzisFt2FbVPX54KSxwPswwgVytZhmBV6xrqAu1`
+- **Fresh Exit Wallet:** `HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX`
+- **`janus-guard` Program ID:** [`JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf`](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf) (ProgramData [`8RqbrgvT…mfBv8rp`](https://solscan.io/account/8RqbrgvTLFnER5BhzF8u2stzHjSBRZ3ND43EJmfBv8rp))
 
-After deploying or executing real user-signed sessions on Jupiter Perps / Prediction / Privacy Cash, record the confirmed Solscan transaction signatures in this section.
+### 5A. Live Phoenix Perpetuals & 1-Click Gas Swap Round-Trip (Dec 7, 2026 · 9 txs)
+
+| # | Flow | Amount / Outcome | Slot | Confirmed Mainnet Signature |
+| :---: | :--- | :--- | :---: | :--- |
+| 1 | **Privacy Cash Deposit (USDC)** | `5.10 USDC` (`JAnuSCo5…` → pool) | `478576775` | [`63zNtog5…hhRqs395NH`](https://solscan.io/tx/63zNtog5W6tAQhaFbYDqoJSncUF7xGBNtZDARW7kWCqhm4g8rELDzpcxgjqiumtqz7nJBKjzgdYDSkhhRqs395NH) |
+| 2 | **Privacy Cash Withdraw (USDC)** | `4.707686 USDC` net → Shield (`0.392314` fee) | `478576839` | [`3SmUA4tB…bbLkxmVtauY`](https://solscan.io/tx/3SmUA4tBwynLrRSQM2kArUyrFKXfsTQDzf7X2tQj45yz1DKemeuPUTCHeDpNFHAzK5uPrLNEr7EysbbLkxmVtauY) |
+| 3 | **1-Click `Get SOL Gas` (UI)** | `$0.75 USDC` → `+0.012008 SOL` (`Jupiter Ultra v1`, gasless) | `478577256` | [`zBsNnS2K…ukT1L9vNo3`](https://solscan.io/tx/zBsNnS2KQ8Ln3eAT7No2b4S58GbHYpBLB6ePxKM4p2MmWKTgeuE64Ke8HDkDBrKcFsdB5F8Fpe9NKukT1L9vNo3) |
+| 4 | **Phoenix `register` (UI)** | `32` positions onboarder co-signed (`-0.008404 SOL`) | `478577287` | [`48AArdaC…GZjknAUco8`](https://solscan.io/tx/48AArdaCQinYU9fyLJStLcaDS28ftj6dUBeaWJtgn69SpjfxBcf9FcvGUTbMLCHCUSCAAMKX7LHCQEGZjknAUco8) |
+| 5 | **Ember `wrap` + `DepositFunds` (UI)** | `$2.00 USDC` → Phoenix margin (`-0.001518 SOL`) | `478577294` | [`44STHqS8…KYe1UL66R9d`](https://solscan.io/tx/44STHqS8FVaeVbKmcZYa2kUeG5jtEhVmNhiDxXXjDLWPMtBU73LmhgSVJwNxqErS9rkSjNEn6D9VHKYe1UL66R9d) |
+| 6 | **Phoenix `SOL-PERP` Open (UI)** | Isolated `0.16 SOL LONG` (`5x`, `$62.27`, `-0.002381 SOL`) | `478577316` | [`3P3tGWb2…JT9qdK98h3Q`](https://solscan.io/tx/3P3tGWb2rqPhAiajeBDpkV434G1PCEpEe3Yk1L4apTGvgZLznYx1Hx737oxcjorHayKjos5SrZ5ewJT9qdK98h3Q) |
+| 7 | **Phoenix `SOL-PERP` Close (UI)** | `reduce_only` market close (`$2.00` margin settled) | `478577363` | [`5vuSVMVD…QK397wUyHh`](https://solscan.io/tx/5vuSVMVDvJmEqEHfxdauuYamLGpwQMB7z42BLdpn8H7b8bpNXF9E2UFk4bKomdacfHdqXGS82dzGVkQK397wUyHh) |
+| 8 | **Ember `Move to Shield` (UI)** | `+1.996223 USDC` instant unwrap back to Shield | `478577387` | [`gf1xdDyb…FdtU13PRkP`](https://solscan.io/tx/gf1xdDybj8y1M9C51Tv8TyNrH2gwR8tfjAJCU9ZrbAt23bfXT3J4vovrPS4m19d3K25ZDSU4SQAFsFdtU13PRkP) |
+| 9 | **Shield Withdraw USDC (UI)** | `3.953909 USDC` → Fresh Exit Wallet `HpUxbW…` | `478577414` | [`2zh4tHGH…9fcj1Fg7Yx`](https://solscan.io/tx/2zh4tHGHxpemzCHF23rFHS43PMrKF2omffLXa89rfb52GsUreUoaCmp2HudzTnCLgFezV7pbumiSRc9fcj1Fg7Yx) |
+
+### 5B. Live World Prediction Round-Trip (Dec 6, 2026 · 7 txs)
+
+| # | Flow | Amount / Outcome | Slot | Confirmed Mainnet Signature |
+| :---: | :--- | :--- | :---: | :--- |
+| 1 | **Privacy Cash Deposit (USDC)** | `2.20 USDC` (`JAnuSCo5…` → pool) | `478319504` | [`2jxHjFYY…BPjkEidnak`](https://solscan.io/tx/2jxHjFYYgW6JdbYgNqDGm6EHeY5UAJQuo2eW1Ppfc2KWWmbowoqGpmKC6ie43HdrQLGLdLq3aGCqYJBPjkEidnak) |
+| 2 | **Privacy Cash Withdraw (USDC)** | `1.818775 USDC` net → Shield (`0.381225` fee) | `478319571` | [`435RgrtQ…9XV7ejj3c6`](https://solscan.io/tx/435RgrtQMvLZDWZXHj9Q6r558nwgJ7fvH1vk7PNumXJ8cpJ36ADPuTUGizYDP5MhFyXVvkuWZZT6EA9XV7ejj3c6) |
+| 3 | **Privacy Cash Deposit (SOL)** | `0.010000 SOL` (`JAnuSCo5…` → pool) | `478322091` | [`64ehKqGQ…jRoWsFo9a3K`](https://solscan.io/tx/64ehKqGQqsYnWrhtVzi9yYVPHyhWPcPA4V9kgpw8pSvB2eE4BNzGrL1g48Z3dnRHv4XDUL7T4bpyBJRoWsFo9a3K) |
+| 4 | **Privacy Cash Withdraw (SOL)** | `0.003965 SOL` net → Shield (`0.006035` fee) | `478322141` | [`5MMUT2Lj…4eKvrPxGUTJ`](https://solscan.io/tx/5MMUT2LjBw8W3rrS8BaAWdAAEn4oaEFX3WSU45m9bYLd8aRpP95tYLotip3U7wgbG2G8fGGymxLWd4eKvrPxGUTJ) |
+| 5 | **World Prediction Buy (UI)** | `$1.50` → `1.539287` **CHI Bears YES** (`WXNFL-26DEC06JACCHI`) | `478324810` | [`5bViNjSx…XF9zUYHYhK`](https://solscan.io/tx/5bViNjSxDPhVwP7Ld8hwaLGKqg5W12PhkLdSeKQXk46b5ARvn3vcc74Jt5ZVyHne4MjGvWHLgMPYsmXF9zUYHYhK) |
+| 6 | **World Prediction Sell (UI)** | Sold `1.539287` **CHI Bears YES** → `$1.534583 USDC` (`+$0.035`) | `478331155` | [`9gEFDg72…TFA9NBBiz`](https://solscan.io/tx/9gEFDg72XPviYBtBMSXkXXU7j8nTcDLExLJJQW2mQdchbnpprL2sCWrTefCrP8mE46p77eqtYnC4kHTFA9NBBiz) |
+| 7 | **Shield Withdraw USDC (UI)** | `1.853358 USDC` → Fresh Exit Wallet `HpUxbW…` *(self-exit to Root blocked pre-flight)* | `478332361` | [`4Msms5yj…UQLGXVJHf`](https://solscan.io/tx/4Msms5yjwVHphiyHaDyJQdzHoDUVYq2yBWngfv2AqZzDDGKyV9mMsiuaN1s5KRjTH34rFTUXnQfvu3bUQLGXVJHf) |
+
+### 5C. Live Mainnet Pinocchio Guard (`JANUsAZb…JBwf`, Dec 8, 2026 · 3 txs + 1 revert sim)
+
+| # | Flow | Amount / Outcome | Slot | Confirmed Mainnet Signature |
+| :---: | :--- | :--- | :---: | :--- |
+| 1 | **`janus-guard` Mainnet Deploy** | `5,816 B` SBF at `JANUsAZb…JBwf` (`0.03042412 SOL` rent, upgradeable) | `478775891` | [`3sDBYkKP…p59qvyn2nE`](https://solscan.io/tx/3sDBYkKPQGHkKfPQBX4iZZVemuAo4RnCvw28DtD4WwyzHwsmmT3z8KpT7pLhNgFWjeU2WjrWXMwyaop59qvyn2nE) |
+| 2 | **Guarded Shield SOL Exit (`Tag 2`)** | `0.001 SOL` Shield → Fresh Exit `HpUxbW…` (`822 CU` guard, `1,272 CU` total) | `478776234` | [`YEeXzPCb…QBQG3u3Lrn`](https://solscan.io/tx/YEeXzPCbEVm4CWp9DCMzAi3K76eBGeHrLktaGW57P2bctRnfb3PTa1hF3uPxzzzPrzGSVhmQ8qgtjQBQG3u3Lrn) |
+| 3 | **Anchor Viewing Key PDA (`Tag 1`)** | `129 B` `JANUSVK1` PDA [`DXgh5Bp8…HnYsPd`](https://solscan.io/account/DXgh5Bp8Q12fniWMQfeuiMaALRtLnMKDX7oeV5HnYsPd) (`7,125 CU` guard, `0.00130556 SOL`) | `478776249` | [`3M2TDtaT…LynHuLYSoK`](https://solscan.io/tx/3M2TDtaTa8yb3ZnpzqdtyTjeZGGyvDJmqjTxS8kW9wiXt6MDU41edJ67JVMVF7sRzwVekc8999ydFbLynHuLYSoK) |
+
+- **Mainnet `simulateTransaction` Self-Exit Refusal (`Tag 2`):** Transfer from Shield `2yJpvy…` to Root `JAnuSCo5…` with `AssertExitUnlinkability` aborted atomically at `711 CU` guard (`861 CU` total) with `Custom(24577)` (`custom program error: 0x6001` `ERR_FORBIDDEN_ROOT_EXIT_LINK`).
+
+### Live Zero-Link Exposure Audits (`POST /api/audit/unlinkability`)
+- **Dec 8 (Post-`janus-guard` Mainnet Exit + PDA Anchor) Root (`JAnuSCo5…`) ↔ Shield (`2yJpvy…`):** **`Grade A+`**, `linked: false`, `link_count: 0`, `hop_distance: null`, `nodes_scanned: 3`, `txs_inspected: 20`, `truncated: false`, `vectors_triggered: []`.
+- **Dec 8 (Post-`janus-guard` Mainnet Exit + PDA Anchor) Root (`JAnuSCo5…`) ↔ Fresh Exit (`HpUxbW…`):** **`Grade A+`**, `linked: false`, `link_count: 0`, `hop_distance: null`, `nodes_scanned: 3`, `txs_inspected: 20`, `truncated: false`, `vectors_triggered: []`.

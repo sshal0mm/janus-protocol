@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ArrowUpRight, ShieldCheck, SlidersHorizontal } from 'lucide-vue-next';
+import { ArrowUpRight, Lock, ShieldCheck, Wallet } from 'lucide-vue-next';
 import { computed, ref, watch } from 'vue';
 import { useJanusApi } from '../composables/useJanusApi';
 import { formatMicroUsd, useSessionKey } from '../composables/useSessionKey';
-import { signBase64TxWithKeypair } from '../composables/useSolanaWallet';
+import { signBase64TxWithKeypair, useSolanaWallet } from '../composables/useSolanaWallet';
+import { useToast } from '../composables/useToast';
 import TokenIcon from './TokenIcon.vue';
+import UiSkeleton from './ui/UiSkeleton.vue';
 import type { ChartPreviewLines } from './PerpsChart.vue';
 
 const props = defineProps<{
@@ -14,12 +16,15 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: 'open-connect'): void;
   (e: 'open-session'): void;
   (e: 'executed', sig: string): void;
   (e: 'preview-change', lines: ChartPreviewLines): void;
 }>();
 
 const api = useJanusApi();
+const toast = useToast();
+const { rootPubkey } = useSolanaWallet();
 const { activeSession, vaultBalances, refreshVaultBalances } = useSessionKey();
 
 const orderType = ref<'market' | 'limit'>('market');
@@ -38,7 +43,6 @@ const quoteData = ref<any>(null);
 const quoteError = ref<string | null>(null);
 const sizing = ref(false);
 const executing = ref(false);
-const execMsg = ref<string | null>(null);
 
 watch(
   () => [props.symbol, props.markPriceUsd],
@@ -67,7 +71,12 @@ watch(side, (newSide) => {
   }
 });
 
-// Synchronize Fixed-Risk vs Direct-Collateral budget derivation
+const effectiveEntryPrice = computed(() =>
+  orderType.value === 'limit' && limitPriceUsd.value > 0
+    ? limitPriceUsd.value
+    : (props.markPriceUsd ?? 0),
+);
+
 const effectiveRiskUsd = computed(() => {
   if (sizingMode.value === 'risk') return Math.max(0, Number(riskBudgetUsd.value) || 0);
   const entry = effectiveEntryPrice.value;
@@ -76,12 +85,6 @@ const effectiveRiskUsd = computed(() => {
   const notional = (Number(collateralInputUsd.value) || 0) * Number(maxLeverage.value);
   return Math.max(10, Number(((notional * Math.abs(entry - sl)) / entry).toFixed(2)));
 });
-
-const effectiveEntryPrice = computed(() =>
-  orderType.value === 'limit' && limitPriceUsd.value > 0
-    ? limitPriceUsd.value
-    : (props.markPriceUsd ?? 0),
-);
 
 let quoteTimer: ReturnType<typeof setTimeout> | null = null;
 watch(
@@ -180,8 +183,11 @@ function buildAtomicInputAmount(): string {
 }
 
 async function handleSubmitOrder() {
-  execMsg.value = null;
   quoteError.value = null;
+  if (!rootPubkey.value) {
+    emit('open-connect');
+    return;
+  }
   if (!activeSession.value) {
     emit('open-session');
     return;
@@ -215,7 +221,11 @@ async function handleSubmitOrder() {
         false,
       );
       const execRes = await api.executePerpsTx('create-limit-order', signedB64);
-      execMsg.value = `Limit order active via Janus Vault #${activeSession.value.index}: ${execRes.txid}`;
+      toast.success(
+        `${props.symbol}-PERP Limit Order Active`,
+        `Placed via Janus Shield #${activeSession.value.index}`,
+        execRes.txid,
+      );
       emit('executed', execRes.txid);
     } else {
       const tpsl = [];
@@ -251,12 +261,18 @@ async function handleSubmitOrder() {
         false,
       );
       const execRes = await api.executePerpsTx('increase-position', signedB64);
-      execMsg.value = `Executed shielded ${side.value} order: ${execRes.txid}`;
+      toast.success(
+        `${props.symbol}-PERP ${side.value === 'long' ? 'Long' : 'Short'} Executed`,
+        `Signed by Janus Shield #${activeSession.value.index}`,
+        execRes.txid,
+      );
       void refreshVaultBalances(api.getWalletBalances);
       emit('executed', execRes.txid);
     }
   } catch (err) {
-    quoteError.value = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    quoteError.value = msg;
+    toast.error('Order Failed', msg);
   } finally {
     executing.value = false;
   }
@@ -264,7 +280,7 @@ async function handleSubmitOrder() {
 </script>
 
 <template>
-  <aside class="ticket-card panel" aria-label="Perps Order Ticket">
+  <aside class="ticket-card jn-card" aria-label="Perps Order Ticket">
     <div class="top-row">
       <div class="segmented grow-tabs">
         <button type="button" :class="{ active: orderType === 'market' }" @click="orderType = 'market'">
@@ -278,7 +294,7 @@ async function handleSubmitOrder() {
       <div class="segmented">
         <button
           type="button"
-          :class="{ 'active-purple': sizingMode === 'risk' }"
+          :class="{ active: sizingMode === 'risk' }"
           @click="sizingMode = 'risk'"
           title="Size position automatically from max stop-loss risk budget"
         >
@@ -317,73 +333,100 @@ async function handleSubmitOrder() {
     </div>
 
     <div class="balance-line text-xs">
-      <span class="text-dim">Janus Vault Available</span>
+      <span class="text-dim">Janus Shield Available</span>
       <span class="mono text-muted">
         <template v-if="activeSession && vaultBalances">
           {{ inputToken === 'USDC' ? `${vaultBalances.usdc.toFixed(2)} USDC` : `${vaultBalances.sol.toFixed(4)} SOL` }}
         </template>
         <template v-else-if="activeSession">Syncing...</template>
-        <template v-else>Vault Locked</template>
+        <template v-else-if="rootPubkey">Shield Locked</template>
+        <template v-else>Not Connected</template>
       </span>
     </div>
 
-    <div v-if="sizingMode === 'risk'" class="field">
+    <div v-if="sizingMode === 'risk'" class="jn-field">
       <div class="label-row">
-        <span>Max Loss Risk Budget (USD)</span>
+        <span>Max Loss Risk</span>
         <div class="pct-pills mono">
           <button v-for="p in [0.25, 0.5, 0.75, 1]" :key="p" type="button" @click="applyBalancePercent(p)">
             {{ p * 100 }}%
           </button>
         </div>
       </div>
-      <input v-model.number="riskBudgetUsd" type="number" min="10" step="5" class="mono" />
+      <div class="unit-input">
+        <input v-model.number="riskBudgetUsd" type="number" min="10" step="5" class="mono" />
+        <span class="unit-tag mono">USD</span>
+      </div>
     </div>
 
-    <div v-else class="field">
+    <div v-else class="jn-field">
       <div class="label-row">
-        <span>Margin Deposit (USD)</span>
+        <span>Margin Deposit</span>
         <div class="pct-pills mono">
           <button v-for="p in [0.25, 0.5, 0.75, 1]" :key="p" type="button" @click="applyBalancePercent(p)">
             {{ p * 100 }}%
           </button>
         </div>
       </div>
-      <input v-model.number="collateralInputUsd" type="number" min="10" step="5" class="mono" />
+      <div class="unit-input">
+        <input v-model.number="collateralInputUsd" type="number" min="10" step="5" class="mono" />
+        <span class="unit-tag mono">USD</span>
+      </div>
     </div>
 
-    <label v-if="orderType === 'limit'" class="field">
-      <span>Limit Trigger Price ($)</span>
-      <input v-model.number="limitPriceUsd" type="number" min="0.01" step="0.1" class="mono" />
+    <label v-if="orderType === 'limit'" class="jn-field">
+      <span>Limit Trigger Price</span>
+      <div class="unit-input">
+        <input v-model.number="limitPriceUsd" type="number" min="0.01" step="0.1" class="mono" />
+        <span class="unit-tag mono">$</span>
+      </div>
     </label>
 
     <div class="two-col">
-      <label class="field">
-        <span>Stop Loss ($)</span>
-        <input v-model.number="stopLossUsd" type="number" min="0.01" step="0.1" class="mono" />
+      <label class="jn-field">
+        <span>Stop Loss</span>
+        <div class="unit-input">
+          <input v-model.number="stopLossUsd" type="number" min="0.01" step="0.1" class="mono" />
+          <span class="unit-tag mono">$</span>
+        </div>
       </label>
-      <label class="field">
-        <span>Take Profit ($ opt)</span>
-        <input
-          v-model.number="takeProfitUsd"
-          type="number"
-          min="0"
-          step="0.5"
-          placeholder="Optional"
-          class="mono"
-        />
+      <label class="jn-field">
+        <span>Take Profit</span>
+        <div class="unit-input">
+          <input
+            v-model.number="takeProfitUsd"
+            type="number"
+            min="0"
+            step="0.5"
+            placeholder="Optional"
+            class="mono"
+          />
+          <span class="unit-tag mono">$</span>
+        </div>
       </label>
     </div>
 
     <div class="two-col slider-row">
-      <label class="field">
+      <label class="jn-field">
         <span class="label-row">
           <span>Max Leverage</span>
           <strong class="mono text-accent">{{ maxLeverage }}x</strong>
         </span>
         <input v-model.number="maxLeverage" type="range" min="2" max="50" step="1" />
+        <div class="lev-ticks mono">
+          <button
+            v-for="x in [2, 10, 25, 50]"
+            :key="x"
+            type="button"
+            :class="{ active: maxLeverage === x }"
+            @click="maxLeverage = x"
+          >
+            {{ x }}x
+          </button>
+        </div>
       </label>
 
-      <div class="field">
+      <div class="jn-field">
         <span class="label-row">
           <span>Slippage</span>
           <span class="mono text-muted">{{ slippagePercent.toFixed(1) }}%</span>
@@ -402,7 +445,13 @@ async function handleSubmitOrder() {
       </div>
     </div>
 
-    <div v-if="ticket" class="preview-band">
+    <div v-if="sizing && !ticket" class="preview-band jn-well preview-pad">
+      <UiSkeleton width="100%" height="14px" />
+      <UiSkeleton width="84%" height="14px" />
+      <UiSkeleton width="72%" height="14px" />
+    </div>
+
+    <div v-else-if="ticket" class="preview-band jn-well preview-pad">
       <div class="preview-line">
         <span class="text-muted">Position Notional</span>
         <strong class="mono">{{ formatMicroUsd(ticket.size_usd) }}</strong>
@@ -416,11 +465,11 @@ async function handleSubmitOrder() {
         <span class="mono">{{ (ticket.implied_leverage_bps / 10_000).toFixed(2) }}x</span>
       </div>
       <div class="preview-line">
-        <span class="text-muted">Est. Liquidation Price</span>
+        <span class="text-muted">Est. Liquidation</span>
         <strong class="mono text-purple">{{ formatMicroUsd(ticket.liquidation_price) }}</strong>
       </div>
       <div v-if="rewardToRisk" class="preview-line">
-        <span class="text-muted">Reward : Risk Ratio</span>
+        <span class="text-muted">Reward : Risk</span>
         <strong class="mono text-long">{{ rewardToRisk }}R</strong>
       </div>
       <div class="preview-line">
@@ -430,35 +479,43 @@ async function handleSubmitOrder() {
         </span>
       </div>
       <div v-if="verdict" class="preview-line">
-        <span class="text-muted">Fair-Value Oracle</span>
-        <span class="mono text-long">{{ verdict.accepted_venues.length }} Feeds · Synced</span>
+        <span class="text-muted">Oracle Consensus</span>
+        <span class="mono text-long">{{ verdict.accepted_venues.length }} Feeds · Live</span>
       </div>
     </div>
 
     <button
       type="button"
       class="submit-cta"
-      :class="!activeSession ? 'btn-purple' : side === 'long' ? 'btn-long' : 'btn-short'"
+      :class="
+        !rootPubkey || !activeSession
+          ? 'btn-primary'
+          : side === 'long'
+            ? 'btn-long'
+            : 'btn-short'
+      "
       :disabled="executing || sizing"
       @click="handleSubmitOrder"
     >
-      <SlidersHorizontal v-if="!activeSession" :size="15" />
+      <Wallet v-if="!rootPubkey" :size="15" />
+      <Lock v-else-if="!activeSession" :size="15" />
       <ShieldCheck v-else :size="15" />
       <span>
         {{
-          !activeSession
-            ? 'Unlock Janus Vault to Trade'
-            : executing
-              ? 'Signing & Dispatching...'
-              : orderType === 'limit'
-                ? `Place Shielded ${side === 'long' ? 'Long' : 'Short'} Limit`
-                : `Open Shielded ${side === 'long' ? 'Long' : 'Short'}`
+          !rootPubkey
+            ? 'Connect Wallet'
+            : !activeSession
+              ? 'Unlock Shield'
+              : executing
+                ? 'Signing & Dispatching...'
+                : orderType === 'limit'
+                  ? `Place ${side === 'long' ? 'Long' : 'Short'} Limit`
+                  : `Open ${side === 'long' ? 'Long' : 'Short'}`
         }}
       </span>
       <ArrowUpRight v-if="activeSession && !executing" :size="15" />
     </button>
 
-    <p v-if="execMsg" class="text-long status-msg mono">{{ execMsg }}</p>
     <p v-if="quoteError" class="text-short status-msg">{{ quoteError }}</p>
   </aside>
 </template>
@@ -503,11 +560,11 @@ async function handleSubmitOrder() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: var(--text-sm);
+  font-size: var(--jn-text-sm);
 }
 
 .label {
-  color: var(--ink-secondary);
+  color: var(--jn-text-muted);
 }
 
 .pct-pills {
@@ -515,20 +572,55 @@ async function handleSubmitOrder() {
   gap: 4px;
 }
 
-.pct-pills button {
-  padding: 2px 6px;
-  font-size: var(--text-xs);
-  border-radius: 6px;
-  color: var(--ink-secondary);
+.pct-pills button,
+.lev-ticks button {
+  padding: 2px 7px;
+  font-size: var(--jn-text-xs);
+  border-radius: var(--jn-r-xs);
+  color: var(--jn-text-muted);
 }
 
-.field {
+.lev-ticks {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  font-size: var(--text-sm);
-  color: var(--ink-secondary);
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.lev-ticks button {
+  flex: 1;
+}
+
+.lev-ticks button.active {
+  background-color: var(--jn-brand-tint);
+  border-color: var(--jn-brand-tint-edge);
+  color: var(--jn-brand-text);
+}
+
+.unit-input {
+  display: flex;
+  align-items: center;
+  background-color: var(--jn-well-bg);
+  border: 1px solid var(--jn-edge);
+  border-radius: var(--jn-r-control);
+  padding-right: 10px;
+}
+
+.unit-input:focus-within {
+  border-color: var(--jn-brand);
+  background-color: var(--jn-control-bg);
+}
+
+.unit-input input {
+  border: 0;
+  background: transparent;
+  padding: 9px 8px 9px 12px;
+}
+
+.unit-tag {
+  font-size: var(--jn-text-xs);
+  color: var(--jn-text-subtle);
+  flex-shrink: 0;
 }
 
 .two-col {
@@ -538,7 +630,7 @@ async function handleSubmitOrder() {
 }
 
 .slider-row {
-  align-items: center;
+  align-items: start;
 }
 
 .slip-pills {
@@ -548,15 +640,17 @@ async function handleSubmitOrder() {
 .slip-pills > button {
   flex: 1;
   padding: 5px 6px;
-  font-size: var(--text-xs);
+  font-size: var(--jn-text-xs);
 }
 
 .preview-band {
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.preview-pad {
+  padding: 11px 12px;
 }
 
 .submit-cta {
@@ -566,12 +660,12 @@ async function handleSubmitOrder() {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-radius: 10px;
+  border-radius: var(--jn-r-control);
 }
 
 .status-msg {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--jn-text-sm);
   word-break: break-word;
 }
 </style>

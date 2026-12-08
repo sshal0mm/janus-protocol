@@ -207,8 +207,10 @@ async fn api_health_compliance_oracle_circuit_breaker_audit_and_viewing_key_work
         .await
         .unwrap();
     assert_eq!(small_pred_resp.status(), StatusCode::BAD_REQUEST);
+    let small_pred_json = read_body_json(small_pred_resp).await;
+    assert_eq!(small_pred_json["error"], "below_minimum_order");
 
-    // 5. POST /api/audit/unlinkability catches CloseAccount rent sweep & persists to SQLite history
+    // 5. POST /api/audit/unlinkability catches CloseAccount rent sweep & never exposes /api/audit/history
     let audit_resp = app
         .clone()
         .oneshot(
@@ -233,13 +235,113 @@ async fn api_health_compliance_oracle_circuit_breaker_audit_and_viewing_key_work
         .oneshot(Request::builder().uri("/api/audit/history").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(hist_resp.status(), StatusCode::OK);
-    let hist_json = read_body_json(hist_resp).await;
-    let audits = hist_json["audits"].as_array().unwrap();
-    assert_eq!(audits.len(), 1);
-    let commitment = audits[0]["root_commitment"].as_str().unwrap();
-    assert!(commitment.starts_with("sha256:"));
-    assert!(!hist_json.to_string().contains(root), "plaintext root wallet must never leak in audit history");
+    assert_eq!(hist_resp.status(), StatusCode::NOT_FOUND);
+
+    // Wire-level OFAC test: spoofed clean JSON senderAddress with OFAC fee_payer inside signedTransaction
+    use base64::Engine;
+    let ofac_bytes: [u8; 32] = bs58::decode(EMBEDDED_OFAC_SOL_ADDRESSES[0])
+        .into_vec()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut wire_tx = vec![1u8]; // 1 sig
+    wire_tx.extend_from_slice(&[0u8; 64]); // dummy sig
+    wire_tx.extend_from_slice(&[0x80, 1, 0, 0, 1]); // v0, header(1,0,0), 1 account
+    wire_tx.extend_from_slice(&ofac_bytes);
+
+    // 5a. Execution builders enforce OFAC SDN block (HTTP 403)
+    for (uri, body) in [
+        (
+            "/api/privacy/relay/deposit",
+            json!({
+                "is_spl": true,
+                "payload": {
+                    "senderAddress": root,
+                    "signedTransaction": base64::engine::general_purpose::STANDARD.encode(&wire_tx)
+                }
+            }),
+        ),
+        (
+            "/api/privacy/relay/deposit",
+            json!({
+                "is_spl": true,
+                "payload": {
+                    "senderAddress": EMBEDDED_OFAC_SOL_ADDRESSES[0],
+                    "signedTransaction": "AQ=="
+                }
+            }),
+        ),
+        (
+            "/api/predictions/order",
+            json!({
+                "venue": "jupiter_prediction",
+                "owner_pubkey": root,
+                "market_id": "POLY-3215008",
+                "is_yes": true,
+                "is_buy": true,
+                "deposit_amount_micro": 6_000_000u64
+            }),
+        ),
+        (
+            "/api/phoenix/order/build",
+            json!({
+                "authority": root,
+                "symbol": "SOL",
+                "side": "long",
+                "kind": "market",
+                "quantity": 0.25
+            }),
+        ),
+        (
+            "/api/privacy/relay/withdraw",
+            json!({
+                "is_spl": true,
+                "payload": { "recipient": root }
+            }),
+        ),
+    ] {
+        let blocked_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            blocked_resp.status(),
+            StatusCode::FORBIDDEN,
+            "OFAC wallet must be blocked at {uri}"
+        );
+    }
+
+    // 5a-2. Direct-exit compliance check rejects OFAC recipient even with a clean root_wallet
+    let exit_ofac_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/compliance/exit-check")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "root_wallet": session,
+                        "recipient": root
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(exit_ofac_resp.status(), StatusCode::FORBIDDEN);
+    let exit_ofac_json = read_body_json(exit_ofac_resp).await;
+    assert_eq!(exit_ofac_json["allowed"], false);
+    assert_eq!(exit_ofac_json["error"], "ofac_sanctioned");
 
     // 5b. GET /api/wallet/balances rejects invalid wallet and returns balance payload for valid wallet
     let bad_bal = app
@@ -300,4 +402,120 @@ async fn api_health_compliance_oracle_circuit_breaker_audit_and_viewing_key_work
     assert_eq!(vk_resp.status(), StatusCode::OK);
     let vk_json = read_body_json(vk_resp).await;
     assert_eq!(vk_json["valid"], true);
+}
+
+#[tokio::test]
+async fn shield_gas_swap_validates_inputs_and_requires_jupiter_key() {
+    let state = AppState::for_tests(Arc::new(MockApiRpc {
+        sigs: HashMap::new(),
+        txs: HashMap::new(),
+    }));
+    let app = build_router(state);
+
+    let bad_pubkey = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/shield/gas-swap/order")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "taker_pubkey": "not-a-pubkey", "amount_usdc_micro": 500_000 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_pubkey.status(), StatusCode::BAD_REQUEST);
+
+    let too_small = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/shield/gas-swap/order")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "taker_pubkey": "HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX",
+                        "amount_usdc_micro": 100_000
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(too_small.status(), StatusCode::BAD_REQUEST);
+
+    let too_large = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/shield/gas-swap/order")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "taker_pubkey": "HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX",
+                        "amount_usdc_micro": 100_000_000
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(too_large.status(), StatusCode::BAD_REQUEST);
+
+    let unconfigured = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/shield/gas-swap/order")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "taker_pubkey": "HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX",
+                        "amount_usdc_micro": 500_000
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unconfigured.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let bad_nullifier = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/privacy/nullifiers/check")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "pdas": ["not-a-pubkey"] }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_nullifier.status(), StatusCode::BAD_REQUEST);
+
+    let ok_nullifier = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/privacy/nullifiers/check")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "pdas": ["HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX"] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_nullifier.status(), StatusCode::OK);
+    let nf_json = read_body_json(ok_nullifier).await;
+    assert_eq!(nf_json["spent"], json!([false]));
 }

@@ -1,21 +1,45 @@
 #![no_std]
 
+use core::mem::MaybeUninit;
+use core::ptr::copy_nonoverlapping;
 use pinocchio::{
-    cpi::{Seed, Signer},
-    error::ProgramError,
-    nostd_panic_handler, program_entrypoint,
-    sysvars::{
-        clock::Clock,
-        instructions::{Instructions, INSTRUCTIONS_ID},
-        rent::Rent,
-        Sysvar,
+    cpi::{invoke_signed_unchecked, CpiAccount, Seed, Signer},
+    entrypoint::{InstructionContext, MaybeAccount},
+    error::{
+        ACCOUNT_ALREADY_INITIALIZED, ACCOUNT_DATA_TOO_SMALL, ILLEGAL_OWNER, INCORRECT_PROGRAM_ID,
+        INVALID_ACCOUNT_DATA, INVALID_ARGUMENT, INVALID_INSTRUCTION_DATA,
+        MISSING_REQUIRED_SIGNATURES, NOT_ENOUGH_ACCOUNT_KEYS, UNSUPPORTED_SYSVAR,
     },
-    AccountView, Address, ProgramResult,
+    instruction::{InstructionAccount, InstructionView},
+    lazy_program_entrypoint,
+    sysvars::{clock::CLOCK_ID, instructions::INSTRUCTIONS_ID, rent::RENT_ID},
+    AccountView, Address,
 };
-use pinocchio_system::instructions::{Allocate, Assign, CreateAccount, Transfer};
 
-program_entrypoint!(process_instruction);
-nostd_panic_handler!();
+lazy_program_entrypoint!(process_instruction);
+
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    unsafe { pinocchio::syscalls::abort() }
+}
+
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    loop {}
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct RawErr(pub u64);
+
+impl From<RawErr> for u64 {
+    #[inline(always)]
+    fn from(e: RawErr) -> u64 {
+        e.0
+    }
+}
 
 pub const RECEIPT_SEED: &[u8] = b"janus_receipt";
 pub const RECEIPT_MAGIC: [u8; 8] = *b"JANUSVK1";
@@ -24,24 +48,142 @@ pub const RECEIPT_ACCOUNT_SPACE: usize = 129;
 
 /// Custom program errors matching explicit failure semantics.
 pub const ERR_FORBIDDEN_ROOT_EXIT_LINK: u32 = 0x6001;
-pub const ERR_PRICE_OUT_OF_BOUNDS: u32 = 0x6002;
+pub const ERR_INVALID_HASH_LIST: u32 = 0x6002;
 pub const ERR_INVALID_PDA: u32 = 0x6003;
 pub const ERR_CPI_NOT_ALLOWED: u32 = 0x6004;
 pub const ERR_STALE_TIMESTAMP: u32 = 0x6005;
 
-pub fn process_instruction(
-    program_id: &Address,
-    accounts: &mut [AccountView],
-    instruction_data: &[u8],
-) -> ProgramResult {
-    let (&tag, payload) = instruction_data
+pub const MAX_FORBIDDEN_HASHES: usize = 4;
+
+#[inline(never)]
+unsafe fn eq32_ptr(a: *const u8, b: *const u8) -> bool {
+    let a64 = a as *const u64;
+    let b64 = b as *const u64;
+    let d0 = a64.read_unaligned() ^ b64.read_unaligned();
+    let d1 = a64.add(1).read_unaligned() ^ b64.add(1).read_unaligned();
+    let d2 = a64.add(2).read_unaligned() ^ b64.add(2).read_unaligned();
+    let d3 = a64.add(3).read_unaligned() ^ b64.add(3).read_unaligned();
+    (d0 | d1 | d2 | d3) == 0
+}
+
+#[inline(always)]
+fn eq32(a: &Address, b: &Address) -> bool {
+    unsafe { eq32_ptr(a.as_ref().as_ptr(), b.as_ref().as_ptr()) }
+}
+
+#[inline(never)]
+fn is_zero_address(a: &Address) -> bool {
+    let p = a.as_ref().as_ptr() as *const u64;
+    unsafe {
+        (p.read_unaligned()
+            | p.add(1).read_unaligned()
+            | p.add(2).read_unaligned()
+            | p.add(3).read_unaligned())
+            == 0
+    }
+}
+
+#[inline(always)]
+fn sha256_salted(salt_ptr: *const u8, key_ptr: *const u8) -> [u8; 32] {
+    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
+    {
+        let slices: [(*const u8, usize); 2] = [(salt_ptr, 32), (key_ptr, 32)];
+        let mut out = MaybeUninit::<[u8; 32]>::uninit();
+        unsafe {
+            pinocchio::syscalls::sol_sha256(
+                slices.as_ptr() as *const u8,
+                2,
+                out.as_mut_ptr() as *mut u8,
+            );
+            out.assume_init()
+        }
+    }
+    #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+    {
+        let _ = (salt_ptr, key_ptr);
+        [0u8; 32]
+    }
+}
+
+#[inline(never)]
+fn next_unique_account(ctx: &mut InstructionContext) -> Result<AccountView, RawErr> {
+    if ctx.remaining() == 0 {
+        return Err(RawErr(NOT_ENOUGH_ACCOUNT_KEYS));
+    }
+    let acc = unsafe { ctx.next_account_unchecked() };
+    match acc {
+        MaybeAccount::Account(a) => Ok(a),
+        MaybeAccount::Duplicated(_) => Err(RawErr(INVALID_ARGUMENT)),
+    }
+}
+
+#[inline(never)]
+fn get_sysvar(id: &Address, dst: *mut u8, len: u64) -> Result<(), RawErr> {
+    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
+    {
+        let rc = unsafe {
+            pinocchio::syscalls::sol_get_sysvar(id.as_ref().as_ptr(), dst, 0, len)
+        };
+        if rc != 0 {
+            return Err(RawErr(UNSUPPORTED_SYSVAR));
+        }
+    }
+    #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+    {
+        let _ = (id, dst, len);
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn invoke_sys(
+    system_id: &Address,
+    data: &[u8],
+    accounts: &[InstructionAccount],
+    views: &[&AccountView],
+    signers: &[Signer],
+) {
+    let mut cpi = [const { MaybeUninit::<CpiAccount>::uninit() }; 2];
+    let mut i = 0usize;
+    while i < views.len() {
+        CpiAccount::init_from_account_view(views[i], &mut cpi[i]);
+        i += 1;
+    }
+    let ix = InstructionView {
+        program_id: system_id,
+        data,
+        accounts,
+    };
+    unsafe {
+        invoke_signed_unchecked(
+            &ix,
+            core::slice::from_raw_parts(cpi.as_ptr() as *const CpiAccount, views.len()),
+            signers,
+        );
+    }
+}
+
+#[inline(always)]
+unsafe fn read_u16_le(ptr: *const u8, off: usize) -> u16 {
+    u16::from_le_bytes((ptr.add(off) as *const [u8; 2]).read_unaligned())
+}
+
+pub fn process_instruction(mut ctx: InstructionContext) -> Result<(), RawErr> {
+    let program_id = *ctx.program_id();
+    // SAFETY: `instruction_data` lives in the runtime input buffer past the accounts region;
+    // advancing `ctx` via `next_account` never overlaps or mutates it.
+    let ix_data = unsafe {
+        let s = ctx.instruction_data();
+        core::slice::from_raw_parts(s.as_ptr(), s.len())
+    };
+    let (&tag, payload) = ix_data
         .split_first()
-        .ok_or(ProgramError::InvalidInstructionData)?;
+        .ok_or(RawErr(INVALID_INSTRUCTION_DATA))?;
 
     match tag {
-        1 => anchor_receipt(program_id, accounts, payload),
-        2 => assert_exit_unlinkability(program_id, accounts, payload),
-        _ => Err(ProgramError::InvalidInstructionData),
+        1 => anchor_receipt(&program_id, &mut ctx, payload),
+        2 => assert_exit_unlinkability(&program_id, &mut ctx, payload),
+        _ => Err(RawErr(INVALID_INSTRUCTION_DATA)),
     }
 }
 
@@ -52,221 +194,237 @@ pub fn process_instruction(
 ///   [40..72] association_set_root ([u8; 32])
 ///   [72]     venue_id (u8)
 ///   [73..81] issued_at_unix (i64 LE)
-fn anchor_receipt(program_id: &Address, accounts: &mut [AccountView], payload: &[u8]) -> ProgramResult {
+#[inline(never)]
+fn anchor_receipt(
+    program_id: &Address,
+    ctx: &mut InstructionContext,
+    payload: &[u8],
+) -> Result<(), RawErr> {
     if payload.len() != 81 {
-        return Err(ProgramError::InvalidInstructionData);
-    }
-    if accounts.len() < 3 {
-        return Err(ProgramError::NotEnoughAccountKeys);
+        return Err(RawErr(INVALID_INSTRUCTION_DATA));
     }
 
-    let [session_signer, receipt_pda, system_program, ..] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
+    let session_signer = next_unique_account(ctx)?;
+    let mut receipt_pda = next_unique_account(ctx)?;
+    let system_program = next_unique_account(ctx)?;
+
+    if !session_signer.is_signer() {
+        return Err(RawErr(MISSING_REQUIRED_SIGNATURES));
+    }
+    if !receipt_pda.is_writable() {
+        return Err(RawErr(INVALID_ACCOUNT_DATA));
+    }
+    let system_id = system_program.address();
+    if !is_zero_address(system_id) {
+        return Err(RawErr(INCORRECT_PROGRAM_ID));
+    }
+
+    let p = payload.as_ptr();
+    let issued_at = unsafe { i64::from_le_bytes((p.add(73) as *const [u8; 8]).read_unaligned()) };
+
+    let mut clock_buf = [0u8; 40];
+    get_sysvar(&CLOCK_ID, clock_buf.as_mut_ptr(), 40)?;
+    let slot = unsafe { u64::from_le_bytes((clock_buf.as_ptr() as *const [u8; 8]).read_unaligned()) };
+    let unix_ts = unsafe { i64::from_le_bytes((clock_buf.as_ptr().add(32) as *const [u8; 8]).read_unaligned()) };
+    let diff = if unix_ts >= issued_at {
+        unix_ts.wrapping_sub(issued_at) as u64
+    } else {
+        issued_at.wrapping_sub(unix_ts) as u64
     };
-
-    if !session_signer.is_signer() || !receipt_pda.is_writable() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
-    if system_program.address() != &pinocchio_system::ID {
-        return Err(ProgramError::IncorrectProgramId);
+    if unix_ts > 0 && diff > 600 {
+        return Err(RawErr(ERR_STALE_TIMESTAMP as u64));
     }
 
-    let nonce_bytes: [u8; 8] = payload[0..8].try_into().map_err(|_| ProgramError::InvalidInstructionData)?;
-    let commitment_hash: &[u8] = &payload[8..40];
-    let asp_root: &[u8] = &payload[40..72];
-    let venue_id: u8 = payload[72];
-    let issued_at_bytes: [u8; 8] = payload[73..81].try_into().map_err(|_| ProgramError::InvalidInstructionData)?;
-    let issued_at = i64::from_le_bytes(issued_at_bytes);
-
-    let clock = Clock::get()?;
-    if clock.unix_timestamp > 0 && (issued_at - clock.unix_timestamp).abs() > 600 {
-        return Err(ProgramError::Custom(ERR_STALE_TIMESTAMP));
+    let nonce_bytes = unsafe { core::slice::from_raw_parts(p, 8) };
+    let mut expected_pda = [0u8; 32];
+    let mut bump = 0u8;
+    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
+    {
+        let seeds_raw: [(*const u8, usize); 3] = [
+            (RECEIPT_SEED.as_ptr(), RECEIPT_SEED.len()),
+            (session_signer.address().as_ref().as_ptr(), 32),
+            (p, 8),
+        ];
+        let rc = unsafe {
+            pinocchio::syscalls::sol_try_find_program_address(
+                seeds_raw.as_ptr() as *const u8,
+                3,
+                program_id.as_ref().as_ptr(),
+                expected_pda.as_mut_ptr(),
+                &mut bump as *mut u8,
+            )
+        };
+        if rc != 0 {
+            return Err(RawErr(ERR_INVALID_PDA as u64));
+        }
     }
-
-    let seeds: [&[u8]; 3] = [RECEIPT_SEED, session_signer.address().as_ref(), &nonce_bytes];
-    let (expected_pda, bump) = Address::find_program_address(&seeds, program_id);
-    if receipt_pda.address() != &expected_pda {
-        return Err(ProgramError::Custom(ERR_INVALID_PDA));
+    if !unsafe { eq32_ptr(receipt_pda.address().as_ref().as_ptr(), expected_pda.as_ptr()) } {
+        return Err(RawErr(ERR_INVALID_PDA as u64));
     }
 
     let bump_slice = [bump];
     let signer_seeds = [
         Seed::from(RECEIPT_SEED),
         Seed::from(session_signer.address().as_ref()),
-        Seed::from(&nonce_bytes[..]),
+        Seed::from(nonce_bytes),
         Seed::from(&bump_slice[..]),
     ];
 
     if receipt_pda.data_len() == 0 {
-        if receipt_pda.lamports() == 0 {
-            let pda_signer = Signer::from(&signer_seeds);
-            CreateAccount::with_minimum_balance(
-                session_signer,
-                receipt_pda,
-                RECEIPT_ACCOUNT_SPACE as u64,
-                program_id,
-                None,
-            )?
-            .invoke_signed(&[pda_signer])?;
-        } else {
-            // Defend against 1-lamport prefund DoS by topping up rent + Allocate + Assign.
-            if !receipt_pda.owned_by(&pinocchio_system::ID) {
-                return Err(ProgramError::IllegalOwner);
-            }
-            let min_rent = Rent::get()?.try_minimum_balance(RECEIPT_ACCOUNT_SPACE)?;
-            let shortfall = min_rent.saturating_sub(receipt_pda.lamports());
-            if shortfall > 0 {
-                Transfer {
-                    from: session_signer,
-                    to: receipt_pda,
-                    lamports: shortfall,
-                }
-                .invoke()?;
-            }
-            let alloc_signer = Signer::from(&signer_seeds);
-            Allocate {
-                account: receipt_pda,
-                space: RECEIPT_ACCOUNT_SPACE as u64,
-            }
-            .invoke_signed(&[alloc_signer])?;
-            let assign_signer = Signer::from(&signer_seeds);
-            Assign {
-                account: receipt_pda,
-                owner: program_id,
-            }
-            .invoke_signed(&[assign_signer])?;
+        if !receipt_pda.owned_by(system_id) {
+            return Err(RawErr(ILLEGAL_OWNER));
         }
+        let mut rent_buf = [0u8; 8];
+        get_sysvar(&RENT_ID, rent_buf.as_mut_ptr(), 8)?;
+        let lamports_per_byte = u64::from_le_bytes(rent_buf);
+        let min_rent = lamports_per_byte * (128 + RECEIPT_ACCOUNT_SPACE as u64);
+        let shortfall = min_rent.saturating_sub(receipt_pda.lamports());
+        if shortfall > 0 {
+            let mut xfer_data = [0u8; 12];
+            xfer_data[0] = 2; // SystemInstruction::Transfer
+            unsafe {
+                copy_nonoverlapping(shortfall.to_le_bytes().as_ptr(), xfer_data.as_mut_ptr().add(4), 8);
+            }
+            let metas = [
+                InstructionAccount::writable_signer(session_signer.address()),
+                InstructionAccount::writable(receipt_pda.address()),
+            ];
+            invoke_sys(system_id, &xfer_data, &metas, &[&session_signer, &receipt_pda], &[]);
+        }
+
+        let mut alloc_data = [0u8; 12];
+        alloc_data[0] = 8; // SystemInstruction::Allocate
+        alloc_data[4] = RECEIPT_ACCOUNT_SPACE as u8;
+        let alloc_metas = [InstructionAccount::writable_signer(receipt_pda.address())];
+        let alloc_signer = Signer::from(&signer_seeds);
+        invoke_sys(system_id, &alloc_data, &alloc_metas, &[&receipt_pda], &[alloc_signer]);
+
+        let mut assign_data = [0u8; 36];
+        assign_data[0] = 1; // SystemInstruction::Assign
+        unsafe {
+            copy_nonoverlapping(program_id.as_ref().as_ptr(), assign_data.as_mut_ptr().add(4), 32);
+        }
+        let assign_signer = Signer::from(&signer_seeds);
+        invoke_sys(system_id, &assign_data, &alloc_metas, &[&receipt_pda], &[assign_signer]);
     } else if receipt_pda.owned_by(program_id) {
-        // Receipts are immutable once anchored.
-        return Err(ProgramError::AccountAlreadyInitialized);
+        return Err(RawErr(ACCOUNT_ALREADY_INITIALIZED));
     } else {
-        return Err(ProgramError::IllegalOwner);
+        return Err(RawErr(ILLEGAL_OWNER));
     }
 
-    let slot_bytes = clock.slot.to_le_bytes();
-    let mut data = receipt_pda.try_borrow_mut()?;
-    if data.len() < RECEIPT_ACCOUNT_SPACE {
-        return Err(ProgramError::AccountDataTooSmall);
+    if receipt_pda.data_len() < RECEIPT_ACCOUNT_SPACE {
+        return Err(RawErr(ACCOUNT_DATA_TOO_SMALL));
     }
 
-    data[0..8].copy_from_slice(&RECEIPT_MAGIC);
-    data[8..40].copy_from_slice(session_signer.address().as_ref());
-    data[40..48].copy_from_slice(&nonce_bytes);
-    data[48..80].copy_from_slice(commitment_hash);
-    data[80..112].copy_from_slice(asp_root);
-    data[112] = venue_id;
-    data[113..121].copy_from_slice(&slot_bytes);
-    data[121..129].copy_from_slice(&issued_at_bytes);
+    let slot_bytes = slot.to_le_bytes();
+    unsafe {
+        let dst = receipt_pda.data_mut_ptr();
+        copy_nonoverlapping(RECEIPT_MAGIC.as_ptr(), dst, 8);
+        copy_nonoverlapping(session_signer.address().as_ref().as_ptr(), dst.add(8), 32);
+        // payload[0..73] is contiguous: nonce(8) || commitment(32) || asp_root(32) || venue_id(1)
+        copy_nonoverlapping(p, dst.add(40), 73);
+        copy_nonoverlapping(slot_bytes.as_ptr(), dst.add(113), 8);
+        copy_nonoverlapping(p.add(73), dst.add(121), 8);
+    }
 
     Ok(())
 }
 
-/// Tag 2: Atomic pre-trade / exit guard verified via Solana Instructions Sysvar.
-/// Any accounts provided at `accounts[2..]` are treated as additional forbidden exit addresses
-/// (e.g., `root_usdc_ata`, `root_wsol_ata`) so SPL token transfers cannot bypass the guard.
-/// Payload (58 bytes after 1B tag):
-///   [0..32]  forbidden_root_pubkey ([u8; 32])
-///   [32..34] max_divergence_bps (u16 LE)
-///   [34..42] min_price_micro (u64 LE)
-///   [42..50] max_price_micro (u64 LE)
-///   [50..58] observed_price_micro (u64 LE)
+/// Tag 2: Atomic zero-plaintext-leak exit guard verified via Solana Instructions Sysvar.
+///
+/// Payload after 1B tag (`33 + 32 * hash_count` bytes):
+///   [0..32]  salt ([u8; 32])
+///   [32]     hash_count (u8, 1..=4)
+///   [33..]   concatenated 32-byte salted SHA-256 digests (`SHA256(salt || pubkey)`)
+#[inline(never)]
 fn assert_exit_unlinkability(
     program_id: &Address,
-    accounts: &[AccountView],
+    ctx: &mut InstructionContext,
     payload: &[u8],
-) -> ProgramResult {
-    if payload.len() != 58 {
-        return Err(ProgramError::InvalidInstructionData);
+) -> Result<(), RawErr> {
+    if payload.len() < 33 {
+        return Err(RawErr(INVALID_INSTRUCTION_DATA));
     }
-    if accounts.len() < 2 {
-        return Err(ProgramError::NotEnoughAccountKeys);
+    let p = payload.as_ptr();
+    let hash_count = unsafe { *p.add(32) } as usize;
+    if hash_count == 0
+        || hash_count > MAX_FORBIDDEN_HASHES
+        || payload.len() != 33 + hash_count * 32
+    {
+        return Err(RawErr(ERR_INVALID_HASH_LIST as u64));
     }
 
-    let session_signer = &accounts[0];
-    let instructions_sysvar = &accounts[1];
-    let extra_forbidden = &accounts[2..];
+    let session_signer = next_unique_account(ctx)?;
+    let instructions_sysvar = next_unique_account(ctx)?;
 
     if !session_signer.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
+        return Err(RawErr(MISSING_REQUIRED_SIGNATURES));
     }
-    if instructions_sysvar.address() != &INSTRUCTIONS_ID {
-        return Err(ProgramError::InvalidAccountData);
-    }
-
-    let forbidden_root: &[u8; 32] = payload[0..32]
-        .try_into()
-        .map_err(|_| ProgramError::InvalidInstructionData)?;
-    let max_divergence_bps = u16::from_le_bytes(
-        payload[32..34]
-            .try_into()
-            .map_err(|_| ProgramError::InvalidInstructionData)?,
-    );
-    let min_price = u64::from_le_bytes(
-        payload[34..42]
-            .try_into()
-            .map_err(|_| ProgramError::InvalidInstructionData)?,
-    );
-    let max_price = u64::from_le_bytes(
-        payload[42..50]
-            .try_into()
-            .map_err(|_| ProgramError::InvalidInstructionData)?,
-    );
-    let observed_price = u64::from_le_bytes(
-        payload[50..58]
-            .try_into()
-            .map_err(|_| ProgramError::InvalidInstructionData)?,
-    );
-
-    if min_price == 0
-        || min_price > max_price
-        || observed_price < min_price
-        || observed_price > max_price
-    {
-        return Err(ProgramError::Custom(ERR_PRICE_OUT_OF_BOUNDS));
-    }
-    if max_divergence_bps > 0 {
-        let band_bps = ((max_price - min_price) as u128).saturating_mul(10_000) / (observed_price as u128);
-        if band_bps > (max_divergence_bps as u128).saturating_mul(2) {
-            return Err(ProgramError::Custom(ERR_PRICE_OUT_OF_BOUNDS));
-        }
+    if !eq32(instructions_sysvar.address(), &INSTRUCTIONS_ID) {
+        return Err(RawErr(INVALID_ACCOUNT_DATA));
     }
 
-    let sysvar_data = instructions_sysvar.try_borrow()?;
-    if sysvar_data.len() < 4 {
-        return Err(ProgramError::InvalidAccountData);
+    let sysvar = unsafe { instructions_sysvar.borrow_unchecked() };
+    let len = sysvar.len();
+    if len < 4 {
+        return Err(RawErr(INVALID_ACCOUNT_DATA));
     }
-    // SAFETY: We verified `instructions_sysvar.address() == &INSTRUCTIONS_ID` and checked header length.
-    let ixs = unsafe { Instructions::new_unchecked(&sysvar_data[..]) };
-    let num_ixs = ixs.num_instructions();
-    let current_idx = ixs.load_current_index() as usize;
-    let current_ix = ixs
-        .load_instruction_at(current_idx)
-        .map_err(|_| ProgramError::InvalidAccountData)?;
-    if current_ix.get_program_id() != program_id {
-        return Err(ProgramError::Custom(ERR_CPI_NOT_ALLOWED));
+    let sp = sysvar.as_ptr();
+    let data_end = len - 2;
+
+    // num_ixs and current_idx are u16 (<= 65535), so `* 2 + 2` cannot overflow 64-bit usize.
+    let num_ixs = unsafe { read_u16_le(sp, 0) } as usize;
+    let current_idx = unsafe { read_u16_le(sp, data_end) } as usize;
+    if 2 + num_ixs * 2 > data_end || current_idx >= num_ixs {
+        return Err(RawErr(INVALID_ACCOUNT_DATA));
     }
 
-    for idx in 0..num_ixs {
-        if idx == current_idx {
-            continue;
-        }
-        let sibling = ixs
-            .load_instruction_at(idx)
-            .map_err(|_| ProgramError::InvalidAccountData)?;
-        if sibling.get_program_id() == program_id {
-            continue;
-        }
-        let num_metas = sibling.num_account_metas();
-        for meta_idx in 0..num_metas {
-            let meta = sibling.get_instruction_account_at(meta_idx)?;
-            if meta.key.as_ref() == forbidden_root
-                || extra_forbidden
-                    .iter()
-                    .any(|acc| acc.address().as_ref() == meta.key.as_ref())
-            {
-                return Err(ProgramError::Custom(ERR_FORBIDDEN_ROOT_EXIT_LINK));
+    // Reject CPI calls into janus-guard itself.
+    let cur_off = unsafe { read_u16_le(sp, 2 + current_idx * 2) } as usize;
+    if cur_off + 2 > data_end {
+        return Err(RawErr(INVALID_ACCOUNT_DATA));
+    }
+    let cur_accts = unsafe { read_u16_le(sp, cur_off) } as usize;
+    // cur_accts <= 65535 so cur_accts * 33 + 34 cannot overflow 64-bit usize.
+    let cur_pid_off = cur_off + 2 + cur_accts * 33;
+    if cur_pid_off + 32 > data_end {
+        return Err(RawErr(INVALID_ACCOUNT_DATA));
+    }
+    if !unsafe { eq32_ptr(sp.add(cur_pid_off), program_id.as_ref().as_ptr()) } {
+        return Err(RawErr(ERR_CPI_NOT_ALLOWED as u64));
+    }
+
+    let forbidden_ptr = unsafe { p.add(33) };
+    let mut idx = 0usize;
+    while idx < num_ixs {
+        if idx != current_idx {
+            let off = unsafe { read_u16_le(sp, 2 + idx * 2) } as usize;
+            if off + 2 > data_end {
+                return Err(RawErr(INVALID_ACCOUNT_DATA));
+            }
+            let num_metas = unsafe { read_u16_le(sp, off) } as usize;
+            let metas_start = off + 2;
+            let pid_off = metas_start + num_metas * 33;
+            if pid_off + 32 > data_end {
+                return Err(RawErr(INVALID_ACCOUNT_DATA));
+            }
+            if !unsafe { eq32_ptr(sp.add(pid_off), program_id.as_ref().as_ptr()) } {
+                let mut m = 0usize;
+                while m < num_metas {
+                    let key_ptr = unsafe { sp.add(metas_start + m * 33 + 1) };
+                    let digest = sha256_salted(p, key_ptr);
+                    let mut h_idx = 0usize;
+                    while h_idx < hash_count {
+                        if unsafe { eq32_ptr(digest.as_ptr(), forbidden_ptr.add(h_idx * 32)) } {
+                            return Err(RawErr(ERR_FORBIDDEN_ROOT_EXIT_LINK as u64));
+                        }
+                        h_idx += 1;
+                    }
+                    m += 1;
+                }
             }
         }
+        idx += 1;
     }
 
     Ok(())

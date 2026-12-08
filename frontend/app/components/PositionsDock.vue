@@ -1,16 +1,27 @@
 <script setup lang="ts">
-import { ArrowUpRight, Pencil, RefreshCw, ShieldCheck, XCircle } from 'lucide-vue-next';
+import { ArrowUpRight, Lock, Pencil, RefreshCw, ShieldCheck, Wallet, XCircle } from 'lucide-vue-next';
 import { ref, watch } from 'vue';
 import { useJanusApi } from '../composables/useJanusApi';
 import { useSessionKey } from '../composables/useSessionKey';
-import { signBase64TxWithKeypair } from '../composables/useSolanaWallet';
+import { signBase64TxWithKeypair, useSolanaWallet } from '../composables/useSolanaWallet';
+import { useToast } from '../composables/useToast';
+import UiConfirmModal from './ui/UiConfirmModal.vue';
+import UiSkeleton from './ui/UiSkeleton.vue';
+import UiStateBlock from './ui/UiStateBlock.vue';
 
 const props = defineProps<{
   refreshKey: number;
   livePrices?: { sol?: any; btc?: any; eth?: any } | null;
 }>();
 
+const emit = defineEmits<{
+  (e: 'open-connect'): void;
+  (e: 'open-session'): void;
+}>();
+
 const api = useJanusApi();
+const toast = useToast();
+const { rootPubkey } = useSolanaWallet();
 const { activeSession, refreshVaultBalances } = useSessionKey();
 
 const tab = ref<'positions' | 'orders' | 'history'>('positions');
@@ -18,12 +29,17 @@ const positions = ref<any[]>([]);
 const limitOrders = ref<any[]>([]);
 const trades = ref<any[]>([]);
 const loading = ref(false);
+const initialLoaded = ref(false);
+const loadErr = ref<string | null>(null);
 const busyRow = ref<string | null>(null);
 const editingPos = ref<string | null>(null);
 const editTpUsd = ref<number | null>(null);
 const editSlUsd = ref<number | null>(null);
-const actionMsg = ref<string | null>(null);
-const actionErr = ref<string | null>(null);
+
+const confirmTarget = ref<
+  { kind: 'single'; pos: any; fraction: number } | { kind: 'all' } | null
+>(null);
+const confirmBusy = ref(false);
 
 function markForAsset(asset: string, fallback: any): number {
   const k = String(asset || '').toLowerCase() as 'sol' | 'btc' | 'eth';
@@ -52,9 +68,12 @@ async function refreshAll() {
     positions.value = [];
     limitOrders.value = [];
     trades.value = [];
+    initialLoaded.value = false;
+    loadErr.value = null;
     return;
   }
   loading.value = true;
+  loadErr.value = null;
   try {
     const [posRes, ordRes, trRes] = await Promise.all([
       api.getPerpsPositions(activeSession.value.pubkey),
@@ -64,8 +83,9 @@ async function refreshAll() {
     positions.value = Array.isArray(posRes?.dataList) ? posRes.dataList : [];
     limitOrders.value = Array.isArray(ordRes?.dataList) ? ordRes.dataList : [];
     trades.value = Array.isArray(trRes?.dataList) ? trRes.dataList : [];
-  } catch {
-    // Retain last known positions smoothly.
+    initialLoaded.value = true;
+  } catch (err) {
+    loadErr.value = err instanceof Error ? err.message : 'Unable to load Shield positions.';
   } finally {
     loading.value = false;
   }
@@ -79,56 +99,67 @@ watch(
   { immediate: true },
 );
 
-async function handleClosePosition(pos: any, fraction = 1) {
-  if (!activeSession.value) return;
-  busyRow.value = pos.positionPubkey;
-  actionMsg.value = null;
-  actionErr.value = null;
-  try {
-    const isFull = fraction >= 0.99;
-    const partialUsdMicro = isFull
-      ? undefined
-      : String(Math.max(1_000_000, Math.round(Number(pos.sizeUsd || 0) * fraction * 1_000_000)));
-    const built = await api.buildPerpsDecrease({
-      positionPubkey: pos.positionPubkey,
-      receiveToken: pos.collateralToken || 'USDC',
-      entirePosition: isFull,
-      sizeUsdDelta: partialUsdMicro,
-      maxSlippageBps: '100',
-    });
-    const signed = signBase64TxWithKeypair(built.serializedTxBase64, activeSession.value.keypair, false);
-    const res = await api.executePerpsTx('decrease-position', signed);
-    actionMsg.value = `Closed ${Math.round(fraction * 100)}% of ${pos.asset} position: ${res.txid}`;
-    void refreshVaultBalances(api.getWalletBalances);
-    await refreshAll();
-  } catch (err) {
-    actionErr.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    busyRow.value = null;
-  }
+function promptClosePosition(pos: any, fraction: number) {
+  confirmTarget.value = { kind: 'single', pos, fraction };
 }
 
-async function handleCloseAll() {
-  if (!activeSession.value || positions.value.length === 0) return;
-  busyRow.value = 'ALL';
-  actionMsg.value = null;
-  actionErr.value = null;
+function promptCloseAll() {
+  if (positions.value.length === 0) return;
+  confirmTarget.value = { kind: 'all' };
+}
+
+async function confirmAndExecuteClose() {
+  if (!activeSession.value || !confirmTarget.value) return;
+  const target = confirmTarget.value;
+  confirmBusy.value = true;
   try {
-    const built = await api.buildPerpsCloseAll(activeSession.value.pubkey);
-    let count = 0;
-    for (const item of built.serializedTxs || []) {
-      const b64 = typeof item === 'string' ? item : item.serializedTxBase64;
-      if (!b64) continue;
-      const signed = signBase64TxWithKeypair(b64, activeSession.value.keypair, false);
-      await api.executePerpsTx('decrease-position', signed);
-      count++;
+    if (target.kind === 'single') {
+      const { pos, fraction } = target;
+      busyRow.value = pos.positionPubkey;
+      const isFull = fraction >= 0.99;
+      const partialUsdMicro = isFull
+        ? undefined
+        : String(Math.max(1_000_000, Math.round(Number(pos.sizeUsd || 0) * fraction * 1_000_000)));
+      const built = await api.buildPerpsDecrease({
+        positionPubkey: pos.positionPubkey,
+        receiveToken: pos.collateralToken || 'USDC',
+        entirePosition: isFull,
+        sizeUsdDelta: partialUsdMicro,
+        maxSlippageBps: '100',
+      });
+      const signed = signBase64TxWithKeypair(built.serializedTxBase64, activeSession.value.keypair, false);
+      const res = await api.executePerpsTx('decrease-position', signed);
+      toast.success(
+        `Closed ${Math.round(fraction * 100)}% of ${pos.asset}`,
+        `Settled to Janus Shield #${activeSession.value.index}`,
+        res.txid,
+      );
+    } else {
+      busyRow.value = 'ALL';
+      const built = await api.buildPerpsCloseAll(activeSession.value.pubkey);
+      let count = 0;
+      let lastTxid: string | undefined;
+      for (const item of built.serializedTxs || []) {
+        const b64 = typeof item === 'string' ? item : item.serializedTxBase64;
+        if (!b64) continue;
+        const signed = signBase64TxWithKeypair(b64, activeSession.value.keypair, false);
+        const exec = await api.executePerpsTx('decrease-position', signed);
+        lastTxid = exec.txid;
+        count++;
+      }
+      toast.success(
+        `Closed ${count} Position(s)`,
+        `Settled to Janus Shield #${activeSession.value.index}`,
+        lastTxid,
+      );
     }
-    actionMsg.value = `Closed ${count} position(s) via Janus Vault.`;
+    confirmTarget.value = null;
     void refreshVaultBalances(api.getWalletBalances);
     await refreshAll();
   } catch (err) {
-    actionErr.value = err instanceof Error ? err.message : String(err);
+    toast.error('Close Failed', err instanceof Error ? err.message : String(err));
   } finally {
+    confirmBusy.value = false;
     busyRow.value = null;
   }
 }
@@ -160,13 +191,11 @@ async function saveTpsl(pos: any) {
     });
   }
   if (!items.length) {
-    actionErr.value = 'Enter a Take Profit or Stop Loss price first.';
+    toast.error('Invalid TP/SL', 'Enter a Take Profit or Stop Loss price first.');
     return;
   }
 
   busyRow.value = pos.positionPubkey;
-  actionMsg.value = null;
-  actionErr.value = null;
   try {
     const built = await api.createPerpsTpsl({
       walletAddress: activeSession.value.pubkey,
@@ -178,17 +207,19 @@ async function saveTpsl(pos: any) {
       : built?.serializedTxBase64
         ? [built.serializedTxBase64]
         : [];
+    let lastTxid: string | undefined;
     for (const rawTx of list) {
       const b64 = typeof rawTx === 'string' ? rawTx : rawTx.serializedTxBase64;
       if (!b64) continue;
       const signed = signBase64TxWithKeypair(b64, activeSession.value.keypair, false);
-      await api.executePerpsTx('create-tpsl', signed);
+      const res = await api.executePerpsTx('create-tpsl', signed);
+      lastTxid = res.txid;
     }
-    actionMsg.value = `Updated TP/SL orders for ${pos.asset}.`;
+    toast.success(`Updated ${pos.asset} TP/SL`, 'Trigger orders registered.', lastTxid);
     editingPos.value = null;
     await refreshAll();
   } catch (err) {
-    actionErr.value = err instanceof Error ? err.message : String(err);
+    toast.error('TP/SL Update Failed', err instanceof Error ? err.message : String(err));
   } finally {
     busyRow.value = null;
   }
@@ -196,7 +227,7 @@ async function saveTpsl(pos: any) {
 </script>
 
 <template>
-  <section class="dock panel" aria-label="Janus Vault Positions and History">
+  <section class="dock jn-card" aria-label="Janus Shield Positions and History">
     <div class="dock-header">
       <div class="segmented">
         <button type="button" :class="{ active: tab === 'positions' }" @click="tab = 'positions'">
@@ -220,7 +251,7 @@ async function saveTpsl(pos: any) {
           type="button"
           class="close-all-btn text-short"
           :disabled="busyRow === 'ALL'"
-          @click="handleCloseAll"
+          @click="promptCloseAll"
         >
           <XCircle :size="14" />
           <span>{{ busyRow === 'ALL' ? 'Closing...' : 'Close All' }}</span>
@@ -231,19 +262,48 @@ async function saveTpsl(pos: any) {
           @click="refreshAll"
           :disabled="loading || !activeSession"
         >
-          <RefreshCw :size="14" :class="{ spinning: loading }" />
+          <RefreshCw :size="14" :class="{ 'jn-spin': loading }" />
           <span>{{ loading ? 'Syncing' : 'Refresh' }}</span>
         </button>
       </div>
     </div>
 
-    <div v-if="!activeSession" class="empty-state text-muted">
-      Open the Janus Engine to inspect live isolated perpetual positions, open limit orders, and fills.
+    <div v-if="!activeSession" class="locked-state jn-well">
+      <span class="text-muted text-sm">
+        {{
+          rootPubkey
+            ? 'Unlock your Shield to manage shielded positions, open orders, and trade history.'
+            : 'Connect your Solana wallet to unlock your Shield and trade.'
+        }}
+      </span>
+      <button
+        type="button"
+        class="btn-primary jn-mini-btn"
+        @click="rootPubkey ? emit('open-session') : emit('open-connect')"
+      >
+        <Wallet v-if="!rootPubkey" :size="13" />
+        <Lock v-else :size="13" />
+        <span>{{ rootPubkey ? 'Unlock Shield' : 'Connect Wallet' }}</span>
+      </button>
     </div>
+
+    <div v-else-if="loading && !initialLoaded" class="skeleton-rows">
+      <UiSkeleton width="100%" height="36px" radius="10px" />
+      <UiSkeleton width="100%" height="36px" radius="10px" />
+    </div>
+
+    <UiStateBlock
+      v-else-if="loadErr"
+      kind="error"
+      title="Unable to Load Shield Positions"
+      :description="loadErr"
+      retry-label="Retry Sync"
+      @retry="refreshAll"
+    />
 
     <div v-else-if="tab === 'positions'" class="table-scroll">
       <div v-if="positions.length === 0" class="empty-state text-muted">
-        No open Jupiter Perps positions on Janus Vault #{{ activeSession.index }}.
+        No open perpetual positions on Janus Shield #{{ activeSession.index }}.
       </div>
       <table v-else class="data-table">
         <thead>
@@ -290,7 +350,7 @@ async function saveTpsl(pos: any) {
                     type="button"
                     class="row-btn"
                     :disabled="busyRow === p.positionPubkey"
-                    @click="handleClosePosition(p, 0.25)"
+                    @click="promptClosePosition(p, 0.25)"
                   >
                     25%
                   </button>
@@ -298,7 +358,7 @@ async function saveTpsl(pos: any) {
                     type="button"
                     class="row-btn"
                     :disabled="busyRow === p.positionPubkey"
-                    @click="handleClosePosition(p, 0.5)"
+                    @click="promptClosePosition(p, 0.5)"
                   >
                     50%
                   </button>
@@ -306,7 +366,7 @@ async function saveTpsl(pos: any) {
                     type="button"
                     class="row-btn text-short"
                     :disabled="busyRow === p.positionPubkey"
-                    @click="handleClosePosition(p, 1)"
+                    @click="promptClosePosition(p, 1)"
                   >
                     {{ busyRow === p.positionPubkey ? '...' : 'Close' }}
                   </button>
@@ -350,7 +410,7 @@ async function saveTpsl(pos: any) {
 
     <div v-else-if="tab === 'orders'" class="table-scroll">
       <div v-if="limitOrders.length === 0" class="empty-state text-muted">
-        No resting limit orders on Janus Vault #{{ activeSession.index }}.
+        No resting limit orders on Janus Shield #{{ activeSession.index }}.
       </div>
       <table v-else class="data-table">
         <thead>
@@ -376,7 +436,7 @@ async function saveTpsl(pos: any) {
 
     <div v-else class="table-scroll">
       <div v-if="trades.length === 0" class="empty-state text-muted">
-        No completed perpetual trades yet for Janus Vault #{{ activeSession.index }}.
+        No completed perpetual trades yet for Janus Shield #{{ activeSession.index }}.
       </div>
       <table v-else class="data-table">
         <thead>
@@ -412,8 +472,24 @@ async function saveTpsl(pos: any) {
       </table>
     </div>
 
-    <p v-if="actionMsg" class="text-long dock-msg mono">{{ actionMsg }}</p>
-    <p v-if="actionErr" class="text-short dock-msg">{{ actionErr }}</p>
+    <UiConfirmModal
+      :open="!!confirmTarget"
+      :title="
+        confirmTarget?.kind === 'all'
+          ? 'Close All Open Positions?'
+          : `Close ${Math.round((confirmTarget?.fraction ?? 1) * 100)}% of ${confirmTarget?.pos?.asset ?? ''}?`
+      "
+      :description="
+        confirmTarget?.kind === 'all'
+          ? `This signs ${positions.length} close request(s) via Janus Shield #${activeSession?.index ?? 0} at market price (1% max slippage).`
+          : `Size: $${Number(confirmTarget?.pos?.sizeUsd || 0).toFixed(2)} · Proceeds return directly to Janus Shield #${activeSession?.index ?? 0}.`
+      "
+      :confirm-label="confirmTarget?.kind === 'all' ? 'Close All Positions' : 'Confirm Close'"
+      :danger="true"
+      :busy="confirmBusy"
+      @confirm="confirmAndExecuteClose"
+      @cancel="confirmTarget = null"
+    />
   </section>
 </template>
 
@@ -445,7 +521,7 @@ async function saveTpsl(pos: any) {
   align-items: center;
   gap: 6px;
   padding: 6px 11px;
-  font-size: var(--text-xs);
+  font-size: var(--jn-text-xs);
 }
 
 .row-btn {
@@ -453,7 +529,7 @@ async function saveTpsl(pos: any) {
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
-  font-size: var(--text-xs);
+  font-size: var(--jn-text-xs);
 }
 
 .action-group {
@@ -463,7 +539,7 @@ async function saveTpsl(pos: any) {
 }
 
 .tpsl-edit-row td {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--jn-well-bg);
 }
 
 .tpsl-inline {
@@ -476,7 +552,7 @@ async function saveTpsl(pos: any) {
 .mini-input {
   width: 140px;
   padding: 5px 8px;
-  font-size: var(--text-xs);
+  font-size: var(--jn-text-xs);
 }
 
 .row-inline {
@@ -489,26 +565,24 @@ async function saveTpsl(pos: any) {
   overflow-x: auto;
 }
 
+.locked-state {
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.skeleton-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0;
+}
+
 .empty-state {
   padding: 20px 8px;
-  font-size: var(--text-sm);
-}
-
-.dock-msg {
-  margin: 0;
-  font-size: var(--text-sm);
-}
-
-.spinning {
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+  font-size: var(--jn-text-sm);
 }
 </style>

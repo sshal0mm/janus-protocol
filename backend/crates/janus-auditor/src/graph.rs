@@ -22,8 +22,32 @@ pub const PUBLIC_INFRA_ADDRESSES: &[&str] = &[
     "2vV7xhCMWRrcLiwGoTaTRgvx98ku98TRJKPXhsS8jvBV",
     "6VVKJ44WTJGCksTGJHjf1kJWZaMf9Nswgj6w7Dtrw55D",
     "EWLATxsYVfC9asoDqUPvsFTkvKyFtHKFWfJ7WGigHaxp",
+    "W97m2N12NdSgWu3bppYCPHdXNwz15SDUZNoD5jNFaqH",
     // Jupiter & World Programs + Canonical Mints + Shared Custodies & Oracles
+    "LanderCPY8SMqLtqft8QHJSWe1efUTo8BSsqyGM6jXA",
+    "Grr9WnZdcetQywtFXog81UhqmnJyvFhb4AT3ipw44mZP",
+    "gasTzr94Pmp4Gf8vknQnqxeYxdgwFjbgdJa4msYRpnB",
+    "61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH",
+    "D8cy77BBepLMngZx6ZukaTff5hCt1HrWyKk3Hnd9oitf",
+    "J1to1yufRnoWn81KYg1XkTWzmKjnYSnmE2VY8DGUJ9Qv",
+    "jitodontfront11111111111JustUseJupiterU1tra",
     "PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu",
+    // Phoenix Eternal, Ember & Global Vault / phUSD Infrastructure
+    "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih",
+    "GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS",
+    "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy",
+    "6ur7v6AXNpnHeEb6xuk7PyezvZ1i5GrgYyWZkNCpzbRz",
+    "FKcEb4TdPDTRuMnQDpSEPQBcrm15S73xiUD6Qf8ZLUkq",
+    "2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ",
+    "PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A",
+    "csZXgw2G58hbiWc9ndxaxrQVYVvqdXgQzYLuznEzHJu",
+    "2nHGAaEw3D5dd4hVueaUNoygkQFmoeKqRQWnSPqSMFUC",
+    "HCrPXLByGqRh2szQi3gj7oRdRVBNi1gccAyn4CQCT3HK",
+    "2U32rSzzrQS3eVmGHsnbw5kcqKF3wQXpHGd3hMq5YJok",
+    "3c3NTwpg7yW91FxijkHBXwVH1xUifun3Z8TC5eW5Si3K",
+    "E7SiexxG58CK5YHFU1yQv9UjdEMxSoTibFJMGVfCSzXH",
+    "71Si24E4uc3oCaPbPZTozC1ptSNNqygjjebxSmErSsC2",
+    "EVhkquLbfm5rDRXtZu9FoyDSXX5mYq2EYU6yD8zfKEqM",
     "5BUwFW4nRbftYTDMbgxykoFWqWHPzahFSNAaaaJtVKsq",
     "37hJBDnntwqhGbK7L6M1bLyvccj4u55CCUiLPdYkiqBN",
     "7xS2gz2bTp3fwCC7knJvUWTEU9Tycczu6VhJYKgi1wdz",
@@ -44,6 +68,16 @@ pub const PUBLIC_INFRA_ADDRESSES: &[&str] = &[
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
     "So11111111111111111111111111111111111111112",
     "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH",
+    // Canonical DEX / AMM / Bridge Programs & Settlement Cranks
+    "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH",
+    "99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2",
+    "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+    "DDucv2DeUsTsg1rfAcWAnUSUVpqfdHEzxX66ARB2JYVg",
+    "92DdV4cchZdfdWK6rGVQgB2JMSZJUH4yjBqpQV7yKEkc",
+    "F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe",
+    "7uTT8Xi5RWXzy7h9XL244GRgEycDYDhLjr3ZyNdXi8pZ",
     // Jito Public Validator Tip Accounts
     "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
     "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
@@ -54,6 +88,25 @@ pub const PUBLIC_INFRA_ADDRESSES: &[&str] = &[
     "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
     "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
 ];
+
+pub const PUBLIC_VENUE_SWAP_PROGRAMS: &[&str] = &[
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+    "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH",
+    "prediCtPZCttYMvm2W3PtxmMxLmT1dtN7riU6Cxh6tM",
+    "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih",
+    "EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy",
+    "PERPHjGBqRHArX4DySjwM6UJHiR3sWAatqfdBS2qQJu",
+    "99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2",
+    "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+];
+
+fn is_public_venue_tx(tx: &ParsedTransactionV1) -> bool {
+    tx.program_ids
+        .iter()
+        .any(|p| PUBLIC_VENUE_SWAP_PROGRAMS.contains(&p.as_str()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +141,7 @@ pub struct LinkabilityReport {
     pub offending_signatures: Vec<String>,
     pub nodes_scanned: usize,
     pub txs_inspected: usize,
+    pub truncated: bool,
     pub grade: String,
 }
 
@@ -242,6 +296,12 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
         }
     }
 
+    let token_acct_set: HashSet<&str> = tx
+        .token_activities
+        .iter()
+        .map(|t| t.token_account.as_str())
+        .collect();
+
     // For clean Privacy Cash pool withdraw transactions where relayer is fee payer, the pool
     // withdrawal tx intentionally touches only [relayer, pool, session]; ignore spurious intra-tx noise
     // beyond CloseAccount/ATA/SPL owner checks above unless another non-infra counterparty appears.
@@ -257,7 +317,7 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
                         ForensicLeakVector::SharedPrivateFeePayer,
                         format!("Transaction fee payer was private wallet {fp}"),
                     );
-                } else {
+                } else if !is_public_venue_tx(tx) {
                     let active_counterparties: HashSet<&str> = tx
                         .sol_balance_deltas
                         .iter()
@@ -267,6 +327,9 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
                         .chain(tx.closed_accounts.iter().map(|c| c.destination.as_str()))
                         .collect();
                     for acct in &tx.static_accounts {
+                        if token_acct_set.contains(acct.as_str()) {
+                            continue;
+                        }
                         if !active_counterparties.is_empty() && !active_counterparties.contains(acct.as_str()) {
                             continue;
                         }
@@ -282,11 +345,11 @@ pub fn extract_tx_edges(current_node: &str, tx: &ParsedTransactionV1) -> Vec<Lin
             }
         }
 
-        // 5. Direct SOL balance delta pairs.
+        // 5. Direct SOL balance delta pairs (skip SPL token accounts handled via owners in Vectors 1-3).
         let mut negs = Vec::new();
         let mut pos = Vec::new();
         for (acct, delta) in &tx.sol_balance_deltas {
-            if is_public_infra(acct) || prog_set.contains(acct.as_str()) {
+            if is_public_infra(acct) || prog_set.contains(acct.as_str()) || token_acct_set.contains(acct.as_str()) {
                 continue;
             }
             if *delta < 0 {
@@ -360,6 +423,7 @@ pub async fn audit_unlinkability(
             offending_signatures: vec![],
             nodes_scanned: 1,
             txs_inspected: 0,
+            truncated: false,
             grade: "F".to_string(),
         });
     }
@@ -367,6 +431,7 @@ pub async fn audit_unlinkability(
     let max_hops = max_hops.clamp(1, 4);
     let sig_limit = max_sigs_per_node.clamp(1, 50);
     let max_nodes: usize = 150;
+    const MAX_TXS_INSPECTED: usize = 100;
 
     let mut queue: VecDeque<(String, u8)> = VecDeque::new();
     let mut visited: HashSet<String> = HashSet::new();
@@ -377,10 +442,15 @@ pub async fn audit_unlinkability(
     visited.insert(session.clone());
 
     let mut nodes_scanned: usize = 0;
+    let mut truncated = false;
 
-    while let Some((current, depth)) = queue.pop_front() {
-        if depth >= max_hops || visited.len() >= max_nodes {
+    'bfs: while let Some((current, depth)) = queue.pop_front() {
+        if depth >= max_hops {
             continue;
+        }
+        if depth > 0 && tx_cache.len() >= MAX_TXS_INSPECTED {
+            truncated = true;
+            break 'bfs;
         }
         nodes_scanned += 1;
 
@@ -408,6 +478,13 @@ pub async fn audit_unlinkability(
 
         for s in sigs {
             if !tx_cache.contains_key(&s.signature) {
+                if depth > 0 && tx_cache.len() >= MAX_TXS_INSPECTED {
+                    truncated = true;
+                    break 'bfs;
+                }
+                if depth > 0 && tx_cache.len() >= 8 {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                }
                 match rpc.get_transaction_v1(&s.signature).await {
                     Ok(parsed) => {
                         tx_cache.insert(s.signature.clone(), parsed);
@@ -466,13 +543,31 @@ pub async fn audit_unlinkability(
                     offending_signatures: off_sigs,
                     nodes_scanned,
                     txs_inspected: tx_cache.len(),
+                    truncated,
                     grade: "F".to_string(),
                 });
             }
 
+            let venue_tx = is_public_venue_tx(tx);
             for edge in edges {
+                if venue_tx
+                    && !matches!(
+                        edge.vector,
+                        ForensicLeakVector::SharedPrivateFeePayer
+                            | ForensicLeakVector::AtaCreationRentFunding
+                    )
+                {
+                    continue;
+                }
                 let next_node = edge.to.clone();
-                if visited.len() < max_nodes && visited.insert(next_node.clone()) {
+                if visited.contains(&next_node) {
+                    continue;
+                }
+                if visited.len() >= max_nodes {
+                    truncated = true;
+                    continue;
+                }
+                if visited.insert(next_node.clone()) {
                     parent_edge.insert(next_node.clone(), edge);
                     queue.push_back((next_node, depth + 1));
                 }
@@ -491,6 +586,11 @@ pub async fn audit_unlinkability(
         offending_signatures: vec![],
         nodes_scanned,
         txs_inspected: tx_cache.len(),
-        grade: "A+".to_string(),
+        truncated,
+        grade: if truncated {
+            "B (partial)".to_string()
+        } else {
+            "A+".to_string()
+        },
     })
 }

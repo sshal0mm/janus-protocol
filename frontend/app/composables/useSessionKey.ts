@@ -1,32 +1,27 @@
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { Keypair, PublicKey } from '@solana/web3.js';
-import { ref, shallowRef } from 'vue';
+import { Keypair, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js';
+import {
+  activeSession,
+  clearActiveSession,
+  refreshVaultBalances,
+  shortAddress,
+  vaultBalances,
+  type ActiveJanusVault,
+  type VaultBalances,
+} from './walletState';
 
 export const VIEWING_KEY_SCHEMA = 'janus.viewing_key.v2.xchacha20poly1305';
+export const NOTES_BACKUP_SCHEMA = 'janus.notes_backup.v3.xchacha20poly1305';
+export const JANUS_GUARD_PROGRAM_ID = 'JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf';
 
-export interface ActiveJanusVault {
-  index: number;
-  domain: string;
-  cluster: string;
-  pubkey: string;
-  keypair: Keypair;
-  viewingKeyBytes: Uint8Array;
-  viewingKeyHex: string;
-  derivedAtUnix: number;
-}
+const USDC_MINT_ADDR = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const SPL_TOKEN_PROGRAM_ADDR = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const ASSOCIATED_TOKEN_PROGRAM_ADDR = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+const SYSVAR_INSTRUCTIONS_ADDR = 'Sysvar1nstructions1111111111111111111111111';
 
 export type ActiveGhostSession = ActiveJanusVault;
 
-export interface VaultBalances {
-  sol: number;
-  usdc: number;
-  solLamports: number;
-  usdcMicro: number;
-}
-
-const activeSession = shallowRef<ActiveJanusVault | null>(null);
-const vaultBalances = ref<VaultBalances | null>(null);
 
 function enc(s: string): Uint8Array {
   return new TextEncoder().encode(s);
@@ -49,12 +44,165 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+export function base64ToBytes(b64: string): Uint8Array {
+  if (typeof globalThis.Buffer !== 'undefined') {
+    return new Uint8Array(globalThis.Buffer.from(b64, 'base64'));
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function hex32ToBytes(hex: string, label: string): Uint8Array {
+  const clean = hex.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{64}$/.test(clean)) {
+    throw new Error(`${label} must be a 32-byte hex digest`);
+  }
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export interface EncryptedNotesBackup {
+  schema: typeof NOTES_BACKUP_SCHEMA;
+  version: 3;
+  scope: 'root' | 'shield';
+  exportedAtUnix: number;
+  nonce_b64: string;
+  ciphertext_b64: string;
+}
+
+async function deriveNoteBackupKey(viewingKeyBytes: Uint8Array): Promise<Uint8Array> {
+  if (viewingKeyBytes.length !== 32) {
+    throw new Error('Viewing key must be 32 bytes to encrypt or decrypt backups.');
+  }
+  const prefix = enc('janus:v3:note-backup|');
+  const material = new Uint8Array(prefix.length + viewingKeyBytes.length);
+  material.set(prefix, 0);
+  material.set(viewingKeyBytes, prefix.length);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', toArrayBuffer(material));
+  return new Uint8Array(digest);
+}
+
+/**
+ * Encrypts pending Privacy Cash notes with a Viewing-Key-derived XChaCha20-Poly1305 key so backups
+ * contain zero plaintext addresses, blindings, amounts, commitments, or transaction signatures.
+ */
+export async function encryptNotesBackup<T>(
+  notes: T[],
+  viewingKeyBytes: Uint8Array,
+  scope: 'root' | 'shield',
+): Promise<EncryptedNotesBackup> {
+  const exportedAtUnix = Math.floor(Date.now() / 1000);
+  const encKey = await deriveNoteBackupKey(viewingKeyBytes);
+  const nonce = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(nonce);
+  const aad = enc(`${NOTES_BACKUP_SCHEMA}|${scope}|${exportedAtUnix}`);
+  const plaintext = enc(JSON.stringify(notes));
+  const ciphertext = xchacha20poly1305(encKey, nonce, aad).encrypt(plaintext);
+  return {
+    schema: NOTES_BACKUP_SCHEMA,
+    version: 3,
+    scope,
+    exportedAtUnix,
+    nonce_b64: bytesToBase64(nonce),
+    ciphertext_b64: bytesToBase64(ciphertext),
+  };
+}
+
+/**
+ * Decrypts a v3 XChaCha20-Poly1305 encrypted Privacy Cash notes backup using the active Shield's Viewing Key.
+ */
+export async function decryptNotesBackup<T = unknown>(
+  envelope: unknown,
+  viewingKeyBytes: Uint8Array,
+): Promise<T[]> {
+  if (!envelope || typeof envelope !== 'object') {
+    throw new Error('Invalid backup payload.');
+  }
+  const env = envelope as Record<string, unknown>;
+  if (env.schema !== NOTES_BACKUP_SCHEMA || env.version !== 3) {
+    throw new Error('Unsupported encrypted backup schema.');
+  }
+  const scope = env.scope === 'root' || env.scope === 'shield' ? env.scope : null;
+  const exportedAtUnix = typeof env.exportedAtUnix === 'number' ? env.exportedAtUnix : null;
+  if (!scope || exportedAtUnix === null || typeof env.nonce_b64 !== 'string' || typeof env.ciphertext_b64 !== 'string') {
+    throw new Error('Malformed encrypted backup header.');
+  }
+  const encKey = await deriveNoteBackupKey(viewingKeyBytes);
+  const aad = enc(`${NOTES_BACKUP_SCHEMA}|${scope}|${exportedAtUnix}`);
+  const nonce = base64ToBytes(env.nonce_b64);
+  const ciphertext = base64ToBytes(env.ciphertext_b64);
+  let plaintext: Uint8Array;
+  try {
+    plaintext = xchacha20poly1305(encKey, nonce, aad).decrypt(ciphertext);
+  } catch {
+    throw new Error('Could not decrypt backup. Unlock the matching Root Wallet + PIN Shield first.');
+  }
+  const parsed = JSON.parse(new TextDecoder().decode(plaintext));
+  if (!Array.isArray(parsed)) {
+    throw new Error('Decrypted backup payload is not a note list.');
+  }
+  return parsed as T[];
+}
+
+/**
+ * Builds Tag 1 (`AnchorReceipt`) for `janus-guard` (`JANUsAZb...`) to write an immutable
+ * 129-byte (`JANUSVK1`) Viewing Key commitment PDA on Solana.
+ */
+export function buildAnchorReceiptIx(opts: {
+  sessionSigner: PublicKey;
+  nonce: bigint;
+  commitmentHashHex: string;
+  associationSetRootHex: string;
+  venueId: number;
+  issuedAtUnix?: number;
+}): { ix: TransactionInstruction; receiptPda: PublicKey } {
+  const programId = new PublicKey(JANUS_GUARD_PROGRAM_ID);
+  const commitment = hex32ToBytes(opts.commitmentHashHex, 'commitmentHashHex');
+  const aspRoot = hex32ToBytes(opts.associationSetRootHex, 'associationSetRootHex');
+
+  const nonceBytes = new Uint8Array(8);
+  new DataView(nonceBytes.buffer).setBigUint64(0, opts.nonce, true);
+
+  const [receiptPda] = PublicKey.findProgramAddressSync(
+    [enc('janus_receipt'), opts.sessionSigner.toBytes(), nonceBytes],
+    programId,
+  );
+
+  const issuedAt = BigInt(opts.issuedAtUnix ?? Math.floor(Date.now() / 1000));
+  const data = new Uint8Array(82);
+  data[0] = 1;
+  data.set(nonceBytes, 1);
+  data.set(commitment, 9);
+  data.set(aspRoot, 41);
+  data[73] = opts.venueId & 0xff;
+  new DataView(data.buffer).setBigInt64(74, issuedAt, true);
+
+  const ix = new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: opts.sessionSigner, isSigner: true, isWritable: true },
+      { pubkey: receiptPda, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: typeof globalThis.Buffer !== 'undefined' ? globalThis.Buffer.from(data) : (data as any),
+  });
+
+  return { ix, receiptPda };
+}
+
 function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
   return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
 }
 
 /**
- * Builds an explicit domain- and cluster-bound message for 2-factor Janus Vault derivation.
+ * Builds an explicit domain- and cluster-bound message for 2-factor Janus Shield derivation.
  */
 export function buildDomainDerivationMessage(
   domain: string,
@@ -124,7 +272,7 @@ async function hkdfExpand32(ikm: Uint8Array, saltStr: string, infoStr: string): 
 }
 
 /**
- * 2-Factor Janus Vault keypair derivation: requires BOTH wallet signature bytes AND user Session PIN.
+ * 2-Factor Janus Shield keypair derivation: requires BOTH wallet signature bytes AND user Session PIN.
  * A phished signature alone yields zero access to derived funds.
  */
 export async function deriveSessionKeypair(
@@ -215,7 +363,10 @@ export async function buildAndSignViewingEnvelope(opts: {
     scope_id: opts.scopeId || 'audit-2026',
   };
   const issuedAt = opts.issuedAtUnix ?? Math.floor(Date.now() / 1000);
-  const rootHex = opts.associationSetRootHex || '0a'.repeat(32);
+  const rootHex = opts.associationSetRootHex?.trim();
+  if (!rootHex || rootHex.length < 16 || /^0+$/.test(rootHex)) {
+    throw new Error('Live Privacy Cash association-set root is required to sign a Viewing Key.');
+  }
 
   const payload = {
     root_wallet: opts.rootWallet,
@@ -283,6 +434,61 @@ export async function buildAndSignViewingEnvelope(opts: {
 }
 
 /**
+ * Builds Tag 2 (`AssertExitUnlinkability`) for `janus-guard` (`JANUsAZb...`).
+ * Computes salted SHA-256 commitments over the root wallet and its USDC ATA so no plaintext
+ * root address ever appears inside the exit transaction.
+ */
+export async function buildAssertExitUnlinkabilityIx(opts: {
+  sessionSigner: PublicKey;
+  rootPubkey: PublicKey;
+  usdcMint?: PublicKey;
+  salt?: Uint8Array;
+}): Promise<TransactionInstruction> {
+  const tokenProg = new PublicKey(SPL_TOKEN_PROGRAM_ADDR);
+  const ataProg = new PublicKey(ASSOCIATED_TOKEN_PROGRAM_ADDR);
+  const mint = opts.usdcMint ?? new PublicKey(USDC_MINT_ADDR);
+
+  const [rootUsdcAta] = PublicKey.findProgramAddressSync(
+    [opts.rootPubkey.toBytes(), tokenProg.toBytes(), mint.toBytes()],
+    ataProg,
+  );
+
+  const salt = opts.salt ?? globalThis.crypto.getRandomValues(new Uint8Array(32));
+  if (salt.length !== 32) {
+    throw new Error('AssertExitUnlinkability salt must be exactly 32 bytes');
+  }
+
+  const hashSalted = async (keyBytes: Uint8Array): Promise<Uint8Array> => {
+    const preimage = new Uint8Array(64);
+    preimage.set(salt, 0);
+    preimage.set(keyBytes, 32);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', toArrayBuffer(preimage));
+    return new Uint8Array(digest);
+  };
+
+  const [hRoot, hRootAta] = await Promise.all([
+    hashSalted(opts.rootPubkey.toBytes()),
+    hashSalted(rootUsdcAta.toBytes()),
+  ]);
+
+  const data = new Uint8Array(98);
+  data[0] = 2;
+  data.set(salt, 1);
+  data[33] = 2;
+  data.set(hRoot, 34);
+  data.set(hRootAta, 66);
+
+  return new TransactionInstruction({
+    programId: new PublicKey(JANUS_GUARD_PROGRAM_ID),
+    keys: [
+      { pubkey: opts.sessionSigner, isSigner: true, isWritable: false },
+      { pubkey: new PublicKey(SYSVAR_INSTRUCTIONS_ADDR), isSigner: false, isWritable: false },
+    ],
+    data: typeof globalThis.Buffer !== 'undefined' ? globalThis.Buffer.from(data) : (data as any),
+  });
+}
+
+/**
  * Refuses direct exits back to the funding root wallet or any known clustered address.
  */
 export function validateExitTarget(
@@ -299,10 +505,10 @@ export function validateExitTarget(
     throw new Error('Invalid Solana exit recipient public key');
   }
   if (parsedDest.toBase58() === rootTrim) {
-    throw new Error('Direct exit to root wallet forbidden: would create an immediate 1-hop link');
+    throw new Error('Use a fresh wallet. Sending back to your connected wallet links them on-chain.');
   }
   if (knownCluster.includes(parsedDest.toBase58())) {
-    throw new Error('Exit target belongs to a wallet clustered with your root wallet');
+    throw new Error('Use a fresh wallet. This address is already linked to your connected wallet.');
   }
 }
 
@@ -327,11 +533,6 @@ export function formatMicroUsd(micro: string | number | bigint): string {
   return `${sign}$${dollars.toFixed(2)}`;
 }
 
-export function shortAddress(pubkey: string | null | undefined, chars = 4): string {
-  if (!pubkey) return '';
-  if (pubkey.length <= chars * 2 + 3) return pubkey;
-  return `${pubkey.slice(0, chars)}...${pubkey.slice(-chars)}`;
-}
 
 export function useSessionKey() {
   function setActiveSession(session: ActiveJanusVault | null) {
@@ -339,31 +540,6 @@ export function useSessionKey() {
     if (!session) vaultBalances.value = null;
   }
 
-  function clearActiveSession() {
-    activeSession.value = null;
-    vaultBalances.value = null;
-  }
-
-  async function refreshVaultBalances(
-    fetcher: (wallet: string) => Promise<{ sol: number; usdc: number; sol_lamports: number; usdc_micro: number }>,
-  ) {
-    if (!activeSession.value) {
-      vaultBalances.value = null;
-      return null;
-    }
-    try {
-      const res = await fetcher(activeSession.value.pubkey);
-      vaultBalances.value = {
-        sol: res.sol,
-        usdc: res.usdc,
-        solLamports: res.sol_lamports,
-        usdcMicro: res.usdc_micro,
-      };
-      return vaultBalances.value;
-    } catch {
-      return vaultBalances.value;
-    }
-  }
 
   async function deriveAndActivate(opts: {
     signMessage: (msg: Uint8Array) => Promise<Uint8Array>;
@@ -414,6 +590,10 @@ export function useSessionKey() {
     deriveViewingKeyBytes,
     deriveViewingKeyFromEntropy,
     buildAndSignViewingEnvelope,
+    buildAnchorReceiptIx,
+    buildAssertExitUnlinkabilityIx,
+    decryptNotesBackup,
+    encryptNotesBackup,
     validateExitTarget,
     formatMicroUsd,
     shortAddress,

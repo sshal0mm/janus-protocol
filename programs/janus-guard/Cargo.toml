@@ -10,5 +10,11 @@ license = "MIT"
 crate-type = ["cdylib"]
 
 [dependencies]
-pinocchio = { version = "0.12.0", default-features = false, features = ["cpi", "copy", "sha2"] }
-pinocchio-system = "0.7.1"
+pinocchio = { version = "0.12.0", default-features = false, features = ["cpi", "copy"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
