@@ -334,7 +334,7 @@ async function dismissPendingNote(note: PendingPrivacyNote, scope: 'root' | 'shi
     } else if (res.status === 'too_recent') {
       toast.info(
         'Wait Before Dismissing',
-        `Wait ${res.waitSeconds}s for Solana's ~2 min blockhash window to expire before removing this note.`,
+        `Wait ${res.waitSeconds}s for the 10 min confirmation & indexer window to expire before removing this note.`,
       );
     } else if (res.status === 'dismissed') {
       toast.info('Unconfirmed Entry Removed', 'Verified not in the pool after blockhash expiry.');

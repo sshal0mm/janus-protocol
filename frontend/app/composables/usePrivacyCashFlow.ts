@@ -441,7 +441,7 @@ export interface PrivacyCashApiClient {
   relayPrivacyWithdraw: (isSpl: boolean, payload: Record<string, any>) => Promise<any>;
 }
 
-export const BLOCKHASH_EXPIRY_WINDOW_SEC = 120;
+export const BLOCKHASH_EXPIRY_WINDOW_SEC = 600;
 
 export type ReconcileNoteResult =
   | { status: 'confirmed' }
@@ -451,8 +451,8 @@ export type ReconcileNoteResult =
 
 /**
  * Checks whether an `unconfirmed` deposit actually landed in the Privacy Cash pool before
- * allowing removal. If indexed, clears `unconfirmed`; if absent inside Solana's ~2 min
- * blockhash window, refuses deletion; once expired and `deleteIfExpired` is true, deletes it.
+ * allowing removal. If indexed, clears `unconfirmed`; if absent inside the 10 min
+ * confirmation and indexer window, refuses deletion; once expired and `deleteIfExpired` is true, deletes it.
  */
 export async function reconcileUnconfirmedNote(opts: {
   note: PendingPrivacyNote;

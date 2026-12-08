@@ -625,7 +625,7 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     };
     await addPendingPrivacyNoteEncrypted(unconfirmedNote, vk, 'root');
 
-    // Inside 120s window and not indexed: refuses deletion.
+    // Inside 600s window and not indexed: refuses deletion.
     const tooEarly = await reconcileUnconfirmedNote({
       note: unconfirmedNote,
       viewingKeyBytes: vk,
@@ -634,7 +634,7 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
       nowUnix: 1050,
       api: { checkPrivacyUtxoIndexed: async () => ({ exists: false }) },
     });
-    expect(tooEarly).toEqual({ status: 'too_recent', waitSeconds: 70 });
+    expect(tooEarly).toEqual({ status: 'too_recent', waitSeconds: 550 });
     expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(1);
 
     // If check throws, note stays saved.
@@ -644,7 +644,7 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
         viewingKeyBytes: vk,
         noteScope: 'root',
         deleteIfExpired: true,
-        nowUnix: 1300,
+        nowUnix: 1700,
         api: { checkPrivacyUtxoIndexed: async () => { throw new Error('rpc down'); } },
       }),
     ).rejects.toThrow(/rpc down/i);
@@ -656,7 +656,7 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
       viewingKeyBytes: vk,
       noteScope: 'root',
       deleteIfExpired: true,
-      nowUnix: 1300,
+      nowUnix: 1700,
       api: { checkPrivacyUtxoIndexed: async () => ({ exists: true }) },
     });
     expect(promoted).toEqual({ status: 'confirmed' });
@@ -664,14 +664,14 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     expect(afterPromote).toHaveLength(1);
     expect(afterPromote[0]?.unconfirmed).toBeUndefined();
 
-    // Past 120s window and genuinely absent: deletes cleanly.
+    // Past 600s window and genuinely absent: deletes cleanly.
     await addPendingPrivacyNoteEncrypted(unconfirmedNote, vk, 'root');
     const dismissed = await reconcileUnconfirmedNote({
       note: unconfirmedNote,
       viewingKeyBytes: vk,
       noteScope: 'root',
       deleteIfExpired: true,
-      nowUnix: 1200,
+      nowUnix: 1700,
       api: { checkPrivacyUtxoIndexed: async () => ({ exists: false }) },
     });
     expect(dismissed).toEqual({ status: 'dismissed' });
