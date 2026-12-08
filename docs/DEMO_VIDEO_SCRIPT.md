@@ -1,7 +1,7 @@
 # Janus Demo Video Script & Remotion Spec (Launch Cut)
 
-- **Rendered file:** `video/out/janus-demo.mp4` (`1920x1080`, `30 fps`, `H.264 yuv420p`, `~82s`)
-- **Voiceover:** ElevenLabs `eleven_multilingual_v2` (George, Request Stitching + `/with-timestamps`), normalized to `-16 LUFS`, spelled `Sol` and `janus dot shalom dot dev` for natural pronunciation.
+- **Rendered file:** `video/out/janus-demo.mp4` (`1920x1080`, `30 fps`, `H.264 yuv420p`)
+- **Voiceover:** ElevenLabs `eleven_multilingual_v2` (George, continuous 6-scene Request Stitching + `/with-timestamps`, SSML `<break>` pauses, `VO_LEAD` transition clearance, `0.25s` trailing pad, normalized to `-16 LUFS`), spelled `Sol` and `janus dot shalom dot dev` for natural pronunciation.
 - **Visual Direction:** Obsidian `#0A0A0E`, Janus Violet `#7C3AED`, Gallery White `#FAFAFC`, and Emerald `#10B981` alternating across directional curtain wipes, kinetic `Schibsted Grotesk` typography, interactive live browser captures (`janus.sshal0mm.dev`) with animated cursor clicks and zoom transitions, drawn SVG checkmarks, zero emojis, zero agent-terminal mention.
 
 ---
@@ -19,13 +19,13 @@
 5. **Scene 5 (`dark` -> full-bleed `emerald` flood):**
    > Try withdrawing back to your main wallet, and Janus catches the mistake before anything leaves. Cash out to a fresh address instead, then run the built-in privacy check. Grade A plus. Zero links.
 6. **Scene 6 (`dark` obsidian -> monumental `Janus` & URL close):**
-   > Nineteen real transactions, plus our on-chain Pinocchio guard, live on Solana mainnet today. Try the zero-dollar Judge Demo now at janus dot shalom dot dev. Janus. Trade without a trace.
+   > Twenty-nine real transactions, plus our on-chain Pinocchio guard, live on Solana mainnet today. Try the zero-dollar Judge Demo now at janus dot shalom dot dev. Janus. Trade without a trace.
 
 ---
 
 ## 2. Architecture (`video/src/`)
 
-- `video/scripts/generate-voice.mjs` - Generates stitched `.mp3` clips via `/with-timestamps`, writes exact word alignment (`public/vo/words.json`), normalizes to `-16 LUFS` (`ffmpeg`), and stores padded durations (`public/vo/timing.json`).
+- `video/scripts/generate-voice.mjs` - Generates continuous 6-scene stitched `.mp3` clips with SSML `<break>` pauses via `/with-timestamps`, strips SSML tags in word alignment (`public/vo/words.json`), normalizes to `-16 LUFS` with `0.25s` trailing silence padding (`ffmpeg`), and stores padded durations (`public/vo/timing.json`) clearing scene transitions via `VO_LEAD`.
 - `video/src/theme.ts` - `Schibsted Grotesk` + `JetBrains Mono` font loading via `@remotion/google-fonts`, color tokens, and easing helpers.
 - `video/src/kit/` - Living backdrops (`backdrop.tsx`), directional curtain transitions (`transition.tsx`), kinetic text/grain/camera primitives (`fx.tsx`), SVG cursor/marks + word-synced film subtitles (`ui.tsx`).
 - `video/src/scenes.tsx`, `video/src/JanusDemo.tsx`, `video/src/Root.tsx` - All 6 scenes wrapped in `<TransitionSeries>` with subtle camera push and ducked BGM.
