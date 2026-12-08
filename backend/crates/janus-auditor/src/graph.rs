@@ -142,6 +142,8 @@ pub struct LinkabilityReport {
     pub nodes_scanned: usize,
     pub txs_inspected: usize,
     pub truncated: bool,
+    #[serde(default)]
+    pub neighbor_histories_sampled: bool,
     pub grade: String,
 }
 
@@ -424,6 +426,7 @@ pub async fn audit_unlinkability(
             nodes_scanned: 1,
             txs_inspected: 0,
             truncated: false,
+            neighbor_histories_sampled: false,
             grade: "F".to_string(),
         });
     }
@@ -443,6 +446,7 @@ pub async fn audit_unlinkability(
 
     let mut nodes_scanned: usize = 0;
     let mut truncated = false;
+    let mut neighbor_histories_sampled = false;
 
     'bfs: while let Some((current, depth)) = queue.pop_front() {
         if depth >= max_hops {
@@ -482,7 +486,7 @@ pub async fn audit_unlinkability(
                 truncated = true;
             }
         } else if depth > 0 && sigs.len() == sig_limit {
-            truncated = true;
+            neighbor_histories_sampled = true;
         }
 
         for s in sigs {
@@ -553,6 +557,7 @@ pub async fn audit_unlinkability(
                     nodes_scanned,
                     txs_inspected: tx_cache.len(),
                     truncated,
+                    neighbor_histories_sampled,
                     grade: "F".to_string(),
                 });
             }
@@ -596,6 +601,7 @@ pub async fn audit_unlinkability(
         nodes_scanned,
         txs_inspected: tx_cache.len(),
         truncated,
+        neighbor_histories_sampled,
         grade: if truncated {
             "B (partial)".to_string()
         } else {

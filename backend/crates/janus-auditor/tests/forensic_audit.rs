@@ -472,18 +472,49 @@ async fn dex_swap_amm_pools_do_not_truncate_while_private_fee_payer_still_caught
 async fn busy_shield_exceeding_page_cap_sets_truncated_and_downgrades_from_a_plus() {
     let root = "42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi";
     let session = "Fc1EwQUZyTEagaDvA1utHXCcZNyG1x2PLt2DfNu1cJdH";
-    let mut sigs = HashMap::new();
-    let mut txs = HashMap::new();
-    for i in 0..105 {
-        let sig = format!("BusySig{i:03}");
-        add_sig(&mut sigs, session, &sig);
-        txs.insert(sig.clone(), empty_tx(&sig, session));
+
+    // Sub-case A: busy Shield exceeding the 4-page cap (>100 txs) downgrades to B (partial)
+    {
+        let mut sigs = HashMap::new();
+        let mut txs = HashMap::new();
+        for i in 0..105 {
+            let sig = format!("BusySig{i:03}");
+            add_sig(&mut sigs, session, &sig);
+            txs.insert(sig.clone(), empty_tx(&sig, session));
+        }
+
+        let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 25)
+            .await
+            .unwrap();
+        assert!(!rep.linked);
+        assert!(rep.truncated);
+        assert!(!rep.neighbor_histories_sampled);
+        assert_eq!(rep.grade, "B (partial)");
     }
 
-    let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 25)
-        .await
-        .unwrap();
-    assert!(!rep.linked);
-    assert!(rep.truncated);
-    assert_eq!(rep.grade, "B (partial)");
+    // Sub-case B: complete Shield + sampled depth-1 neighbor (== sig_limit, < 100 total txs) keeps A+
+    {
+        let neighbor = "FuCC7GoYwt5TsNTjWL23Xx9UKCvC18chjMEFPL3vJDCC";
+        let mut sigs = HashMap::new();
+        let mut txs = HashMap::new();
+
+        add_sig(&mut sigs, session, "SigSeedNeighbor");
+        let mut seed_tx = empty_tx("SigSeedNeighbor", session);
+        seed_tx.sol_balance_deltas = vec![(session.into(), -1_000_000), (neighbor.into(), 1_000_000)];
+        txs.insert("SigSeedNeighbor".into(), seed_tx);
+
+        for i in 0..25 {
+            let sig = format!("SigNeighbor_{i:02}");
+            add_sig(&mut sigs, neighbor, &sig);
+            txs.insert(sig.clone(), empty_tx(&sig, neighbor));
+        }
+
+        let rep = audit_unlinkability(&MockClusterRpc { sigs, txs }, root, session, 3, 25)
+            .await
+            .unwrap();
+        assert!(!rep.linked);
+        assert!(!rep.truncated);
+        assert!(rep.neighbor_histories_sampled);
+        assert_eq!(rep.grade, "A+");
+    }
 }

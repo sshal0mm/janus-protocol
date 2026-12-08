@@ -447,7 +447,7 @@ useHead({ title: 'Privacy Proof · Janus' });
             <div><dt>Hop Distance</dt><dd class="mono">{{ auditReport.hop_distance ?? 'None' }}</dd></div>
             <div><dt>Wallets Scanned</dt><dd class="mono">{{ auditReport.nodes_scanned }}</dd></div>
             <div><dt>Transactions</dt><dd class="mono">{{ auditReport.txs_inspected }}</dd></div>
-            <div><dt>Scan Coverage</dt><dd class="mono">{{ auditReport.truncated ? 'Partial' : 'Complete' }}</dd></div>
+            <div><dt>Scan Coverage</dt><dd class="mono">{{ auditReport.truncated ? 'Partial' : auditReport.neighbor_histories_sampled ? 'Complete (neighbors sampled)' : 'Complete' }}</dd></div>
           </dl>
         </div>
 
