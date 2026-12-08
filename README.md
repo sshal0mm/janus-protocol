@@ -179,7 +179,7 @@ pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 
-`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `5,623 CU` PDA), Vitest (`23/23` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.50 kB` / `97.79 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
+`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `5,623 CU` base PDA, `+1,500 CU` per bump retry), Vitest (`23/23` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.50 kB` / `97.79 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
 
 ### Attributions
 
