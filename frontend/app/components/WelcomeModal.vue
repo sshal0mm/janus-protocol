@@ -21,7 +21,7 @@ const points: { icon: string; title: string; body: Seg[] }[] = [
   {
     icon: 'visibility_off',
     title: 'Private Funding',
-    body: [{ t: 'Funds move through Privacy Cash, so your trades on Phoenix, World and Jupiter never link back to your main wallet.' }],
+    body: [{ t: 'Funds move through Privacy Cash, so your trades on Phoenix and World never link back to your main wallet.' }],
   },
   {
     icon: 'payments',

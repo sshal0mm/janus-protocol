@@ -57,7 +57,7 @@ async function load() {
   void refreshVaultBalances(api.getWalletBalances);
   const [predResults, phxRes] = await Promise.all([
     Promise.allSettled(
-      ['jupiter_prediction', 'world'].map((v) =>
+      ['world'].map((v) =>
         api.getPredictionPositions(owner, v).then((r: any) =>
           (Array.isArray(r?.data) ? r.data : r?.positions || []).map((p: any) => ({ ...p, venue: p.venue || v })),
         ),
@@ -146,10 +146,10 @@ useHead({ title: 'Portfolio · Janus' });
 
     <section v-if="!rootPubkey" class="locked">
       <div class="locked-copy">
-        <p>Connect your wallet to view your Shield portfolio, or try the $0 Judge Demo on live Phoenix, Jupiter, and World books.</p>
+        <p>Connect your wallet to view your Shield portfolio, or try the $0 Judge Demo on live Phoenix and World books.</p>
         <div class="locked-links">
           <NuxtLink to="/perps">Phoenix Perps (115)</NuxtLink>
-          <NuxtLink to="/predictions">World &amp; Jupiter Predictions</NuxtLink>
+          <NuxtLink to="/predictions">World Predictions</NuxtLink>
           <NuxtLink to="/proof">Privacy Proof</NuxtLink>
         </div>
       </div>

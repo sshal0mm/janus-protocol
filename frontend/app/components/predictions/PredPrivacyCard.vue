@@ -41,7 +41,6 @@ onBeforeUnmount(() => timer && clearInterval(timer));
 // Jupiter, sliding left like a marquee.
 const VENUES = [
   { id: 'world', name: 'World' },
-  { id: 'jupiter_prediction', name: 'Jupiter' },
 ];
 const venueIdx = ref(0);
 let venueTimer: ReturnType<typeof setInterval> | null = null;

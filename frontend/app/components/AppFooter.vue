@@ -5,7 +5,7 @@ import PhoenixLogo from './perps/PhoenixLogo.vue';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 
 // One partner at a time: each slides down in from the top and replaces the last.
-const PARTNERS = ['world', 'jupiter', 'phoenix'] as const;
+const PARTNERS = ['world', 'phoenix'] as const;
 const idx = ref(0);
 let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
@@ -21,10 +21,9 @@ onBeforeUnmount(() => clearInterval(timer));
         <NuxtLink to="/predictions" aria-label="Janus home"><JanusWordmark :height="34" /></NuxtLink>
         <span class="powered">
           Powered by
-          <span class="pw-slot" aria-label="World, Jupiter and Phoenix">
+          <span class="pw-slot" aria-label="World and Phoenix">
             <Transition name="pw-drop">
               <span v-if="PARTNERS[idx] === 'world'" key="world" class="pw"><VenueLogo venue="world" :size="18" /> World</span>
-              <span v-else-if="PARTNERS[idx] === 'jupiter'" key="jupiter" class="pw"><VenueLogo venue="jupiter_prediction" :size="18" /> Jupiter</span>
               <span v-else key="phoenix" class="pw"><PhoenixLogo :height="13" /></span>
             </Transition>
           </span>

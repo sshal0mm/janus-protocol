@@ -84,10 +84,15 @@ impl AppState {
 
         let jup_key = std::env::var("JUPITER_API_KEY").ok();
         let world_key = std::env::var("WORLD_API_KEY").ok();
-        let predictions = Arc::new(PredictionRegistry::from_env(
+        let include_jupiter = std::env::var("JUPITER_PREDICTION_ENABLED")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(world_key.as_deref().map_or(true, |k| k.trim().is_empty()));
+        let predictions = Arc::new(PredictionRegistry::with_venues(
             http.clone(),
             jup_key.clone(),
             world_key,
+            include_jupiter,
         ));
         let world_enabled = predictions.world_enabled();
 
@@ -1570,12 +1575,14 @@ async fn predictions_event_detail(
     Path(event_id): Path<String>,
     Query(q): Query<EventDetailQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let venue = q.venue.as_deref().unwrap_or("jupiter_prediction");
+    let default_venue = if st.world_enabled { "world" } else { "jupiter_prediction" };
+    let venue = q.venue.as_deref().unwrap_or(default_venue);
     match venue.trim().to_ascii_lowercase().as_str() {
         "jupiter_prediction" | "jupiter" => {
             let ev = st
                 .predictions
                 .jupiter_adapter()
+                .map_err(map_pred_err)?
                 .get_event_by_id(&event_id)
                 .await
                 .map_err(map_pred_err)?;
@@ -1629,6 +1636,7 @@ async fn predictions_market_trades(
             let trades = st
                 .predictions
                 .jupiter_adapter()
+                .map_err(map_pred_err)?
                 .get_market_trades(&market_id, 25)
                 .await
                 .map_err(map_pred_err)?;
@@ -1730,6 +1738,7 @@ async fn predictions_market_history(
             let hist = st
                 .predictions
                 .jupiter_adapter()
+                .map_err(map_pred_err)?
                 .get_market_forecast(&market_id, q.points.unwrap_or(400))
                 .await
                 .map_err(map_pred_err)?;
@@ -1765,6 +1774,7 @@ async fn predictions_related_events(
             let rel = st
                 .predictions
                 .jupiter_adapter()
+                .map_err(map_pred_err)?
                 .get_suggested_events(q.category.as_deref().unwrap_or(""), &event_id, 5)
                 .await
                 .map_err(map_pred_err)?;
@@ -1794,9 +1804,10 @@ async fn predictions_positions(
     State(st): State<AppState>,
     Query(q): Query<PredPosQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let default_venue = if st.world_enabled { "world" } else { "jupiter_prediction" };
     let adapter = st
         .predictions
-        .get(q.venue.as_deref().unwrap_or("jupiter_prediction"))
+        .get(q.venue.as_deref().unwrap_or(default_venue))
         .map_err(map_pred_err)?;
     let pos = adapter
         .get_positions(&q.owner_pubkey)
@@ -1807,14 +1818,10 @@ async fn predictions_positions(
 
 #[derive(Deserialize)]
 struct PredOrderBody {
-    #[serde(default = "default_pred_venue")]
-    venue: String,
+    #[serde(default)]
+    venue: Option<String>,
     #[serde(flatten)]
     order: BuildPredictionOrderReq,
-}
-
-fn default_pred_venue() -> String {
-    "jupiter_prediction".into()
 }
 
 async fn predictions_order(
@@ -1822,9 +1829,13 @@ async fn predictions_order(
     Json(req): Json<PredOrderBody>,
 ) -> Result<Json<Value>, ApiError> {
     assert_not_sanctioned(&st, &[&req.order.owner_pubkey]).await?;
-    let adapter = st.predictions.get(&req.venue).map_err(map_pred_err)?;
+    let venue = req
+        .venue
+        .as_deref()
+        .unwrap_or(if st.world_enabled { "world" } else { "jupiter_prediction" });
+    let adapter = st.predictions.get(venue).map_err(map_pred_err)?;
     if req.order.is_buy
-        && req.venue.eq_ignore_ascii_case("jupiter_prediction")
+        && venue.eq_ignore_ascii_case("jupiter_prediction")
         && req.order.deposit_amount_micro < 5_000_000
     {
         return Err(ApiError::bad_request(
@@ -1833,11 +1844,11 @@ async fn predictions_order(
         ));
     }
     if req.order.is_buy {
-        preflight_vault_funds(&st, &req.venue, &req.order).await?;
+        preflight_vault_funds(&st, venue, &req.order).await?;
     }
     let started = std::time::Instant::now();
     let res = adapter.build_order(&req.order).await;
-    st.hub.record_order(&req.venue, "build", res.is_ok(), started.elapsed()).await;
+    st.hub.record_order(venue, "build", res.is_ok(), started.elapsed()).await;
     let tx = res.map_err(map_pred_err)?;
     Ok(Json(serde_json::to_value(tx).unwrap_or(json!({}))))
 }
@@ -1899,8 +1910,8 @@ async fn preflight_vault_funds(
 
 #[derive(Deserialize)]
 struct PredExecBody {
-    #[serde(default = "default_pred_venue")]
-    venue: String,
+    #[serde(default)]
+    venue: Option<String>,
     #[serde(flatten)]
     exec: ExecutePredictionOrderReq,
 }
@@ -1912,18 +1923,22 @@ async fn predictions_execute(
     if let Some(fp) = extract_tx_fee_payer_from_base64(&req.exec.signed_transaction_base64) {
         assert_not_sanctioned(&st, &[&fp]).await?;
     }
-    let adapter = st.predictions.get(&req.venue).map_err(map_pred_err)?;
+    let venue = req
+        .venue
+        .as_deref()
+        .unwrap_or(if st.world_enabled { "world" } else { "jupiter_prediction" });
+    let adapter = st.predictions.get(venue).map_err(map_pred_err)?;
     let started = std::time::Instant::now();
     let res = adapter.execute_signed_order(&req.exec).await;
-    st.hub.record_order(&req.venue, "execute", res.is_ok(), started.elapsed()).await;
+    st.hub.record_order(venue, "execute", res.is_ok(), started.elapsed()).await;
     let receipt = res.map_err(map_pred_err)?;
     Ok(Json(serde_json::to_value(receipt).unwrap_or(json!({}))))
 }
 
 #[derive(Deserialize)]
 struct PredActionBody {
-    #[serde(default = "default_pred_venue")]
-    venue: String,
+    #[serde(default)]
+    venue: Option<String>,
     owner_pubkey: String,
     position_pubkey: String,
     #[serde(default)]
@@ -1935,7 +1950,11 @@ async fn predictions_close(
     Json(req): Json<PredActionBody>,
 ) -> Result<Json<Value>, ApiError> {
     assert_not_sanctioned(&st, &[&req.owner_pubkey]).await?;
-    let adapter = st.predictions.get(&req.venue).map_err(map_pred_err)?;
+    let venue = req
+        .venue
+        .as_deref()
+        .unwrap_or(if st.world_enabled { "world" } else { "jupiter_prediction" });
+    let adapter = st.predictions.get(venue).map_err(map_pred_err)?;
     let tx = adapter
         .build_close_position(&req.owner_pubkey, &req.position_pubkey, req.amount_micro)
         .await
@@ -1948,7 +1967,11 @@ async fn predictions_claim(
     Json(req): Json<PredActionBody>,
 ) -> Result<Json<Value>, ApiError> {
     assert_not_sanctioned(&st, &[&req.owner_pubkey]).await?;
-    let adapter = st.predictions.get(&req.venue).map_err(map_pred_err)?;
+    let venue = req
+        .venue
+        .as_deref()
+        .unwrap_or(if st.world_enabled { "world" } else { "jupiter_prediction" });
+    let adapter = st.predictions.get(venue).map_err(map_pred_err)?;
     let tx = adapter
         .build_claim_payout(&req.owner_pubkey, &req.position_pubkey)
         .await

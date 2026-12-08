@@ -15,11 +15,11 @@
 3. **Scene 3 (`dark` obsidian):**
    > Drop regular USDC in through Privacy Cash, and the trail back to your main wallet disappears. Need gas? One click swaps seventy-five cents into Sol with Jupiter Ultra. It works even when your Shield starts at zero Sol.
 4. **Scene 4 (`white` gallery canvas):**
-   > Now trade real Solana markets at full speed. One hundred and fifteen Phoenix perpetual markets, plus live prediction markets on Jupiter and World. We opened a five-x Sol long on Phoenix, closed it, and pulled our USDC straight back into the Shield. Then bought and sold a live World prediction.
+   > Now trade real Solana markets at full speed. One hundred and fifteen Phoenix perpetual markets, plus live prediction markets on World. We opened a five-x Sol long on Phoenix, closed it, and pulled our USDC straight back into the Shield. Then bought and sold a live World prediction.
 5. **Scene 5 (`dark` -> full-bleed `emerald` flood):**
    > Try withdrawing back to your main wallet, and Janus catches the mistake before anything leaves. Cash out to a fresh address instead, then run the built-in privacy check. Grade A plus. Zero links.
 6. **Scene 6 (`dark` obsidian -> monumental `Janus` & URL close):**
-   > Sixteen real transactions, live on Solana mainnet today. Try it now at janus dot shalom dot dev. Janus. Trade without a trace.
+   > Nineteen real transactions, plus our on-chain Pinocchio guard, live on Solana mainnet today. Try the zero-dollar Judge Demo now at janus dot shalom dot dev. Janus. Trade without a trace.
 
 ---
 

@@ -4,7 +4,7 @@
 
 **Trade real Solana liquidity. Leave zero link to your main wallet.**
 
-Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC across `115` Phoenix perpetual markets, Jupiter Prediction, and World with IP isolation and zero per-trade pop-ups, and withdraw with unlinkability enforced atomically on-chain by a `5,816 B` Pinocchio guard.
+Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC across `115` Phoenix perpetual markets and World prediction markets with IP isolation and zero per-trade pop-ups, and withdraw with unlinkability enforced atomically on-chain by a `5,816 B` Pinocchio guard.
 
 [**Live app**](https://janus.sshal0mm.dev) · [**Mainnet guard (`JANUsAZb…JBwf`)**](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf) · [**Measured evidence**](CLAIMS.md)
 
@@ -31,15 +31,15 @@ Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC acr
 
 ## The problem
 
-1. **Public wallets leak every strategy and stop.** Trading Phoenix perps or prediction markets from your main wallet exposes your PnL, sizing, entries, and liquidation levels to copy-traders and predators.
-2. **Encrypted-token pools have no real liquidity.** Phoenix Eternal, Jupiter Prediction, and World only settle regular SPL USDC (`CASH` on World), so privacy wrappers trap traders inside empty custom markets.
+1. **Public wallets leak every strategy and stop.** Trading Phoenix perps or World prediction markets from your main wallet exposes your PnL, sizing, entries, and liquidation levels to copy-traders and predators.
+2. **Encrypted-token pools have no real liquidity.** Phoenix Eternal and World only settle regular SPL USDC (`CASH` on World), so privacy wrappers trap traders inside empty custom markets.
 3. **DIY burner wallets still get clustered.** Funding a fresh key directly leaves a 1-hop transfer on Solscan; reusing SOL fee payers, creating ATAs, closing token accounts, or hitting venue APIs from the same browser leaks the link anyway.
 
 ## Try it in 60 seconds (no wallet, $0)
 
 1. Open [janus.sshal0mm.dev](https://janus.sshal0mm.dev), click **Start Trading**, and pick **Try Judge Demo ($0 · Simulated)**. Janus derives a real browser Shield (`PBKDF2` + `HKDF`) and seeds `$250.00` simulated USDC and `0.05` SOL.
 2. Visit [`/perps/SOL`](https://janus.sshal0mm.dev/perps/SOL) (or any of `115` live Phoenix markets) and open an isolated long or short with on-chain TP/SL.
-3. Visit [`/predictions`](https://janus.sshal0mm.dev/predictions), inspect live World and Jupiter orderbooks, and place a simulated YES/NO fill.
+3. Visit [`/predictions`](https://janus.sshal0mm.dev/predictions), inspect live World orderbooks, and place a simulated YES/NO fill.
 4. Open [`/portfolio`](https://janus.sshal0mm.dev/portfolio) to manage positions and pull Phoenix collateral back to your Shield (`Move to Shield`).
 5. Open [`/proof`](https://janus.sshal0mm.dev/proof) and click **Try Live Mainnet Audit (No Wallet)** to run our 6-vector forensic BFS live against our confirmed mainnet transactions (`Grade A+`, `0` links, `Complete` scan).
 
@@ -52,25 +52,24 @@ flowchart LR
     P -->|"3. Relayed USDC (0 Direct Links)"| S
     S -->|"3b. 1-Click Gasless Swap (0 SOL)"| JU["Jupiter Ultra v1"]
     S -->|"4a. Register + Ember + Isolated TP/SL"| PX["Phoenix Eternal (115)"]
-    S -->|"4b. $5 min RouteV2"| JP["Jupiter Prediction"]
-    S -->|"4c. Partial-Sign + Lander"| WD["World Prediction"]
+    S -->|"4b. Partial-Sign + Lander"| WD["World Prediction"]
     API["janus-api (Rust / Axum)"] -->|"IP Proxy · OFAC · 6-Vector BFS · Viewing Keys"| S
     JG["Pinocchio Guard (5,816 B Live Mainnet)"] -->|"Enforces Non-Root Exit + Receipt PDA"| S
 ```
 
 1. **Derive a non-custodial Shield in memory.** One root wallet signature + a Session PIN runs `210,000`-round `PBKDF2-SHA256` and `HKDF-SHA256` inside browser WebCrypto, domain-bound to `janus.sshal0mm.dev`. Clear browser storage or switch machines, and the same signature + PIN recovers the exact Shield offline. Our server never receives a private key.
 2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Auto-deliver** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks and `XChaCha20-Poly1305` encrypted note export split cleanly between deposits and Shield exits). If your Shield holds `$USDC` and `0.000000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
-3. **Trade real venues behind an IP proxy.** `janus-api` derives Phoenix and Ember PDAs natively in Rust, serves `115` markets over gzip/WebSocket, caches `2s` Solana blockhashes, and proxies Phoenix, Jupiter, and World traffic so upstream venues never observe your IP alongside your Shield. Unsigned V0 transactions return to your browser to compile and sign locally with zero wallet pop-ups.
+3. **Trade real venues behind an IP proxy.** `janus-api` derives Phoenix and Ember PDAs natively in Rust, serves `115` markets over gzip/WebSocket, caches `2s` Solana blockhashes, and proxies Phoenix and World traffic so upstream venues never observe your IP alongside your Shield. Unsigned V0 transactions return to your browser to compile and sign locally with zero wallet pop-ups.
 4. **Exit cleanly with forensic checks and encrypted audit trails.** Unwind perp margin back to Shield USDC (`Move to Shield`, `~0.19%` instant Ember unwrap fee), then sweep out either **Private via Privacy Cash** or **Fresh Address** (screened against US Treasury OFAC SDN with `HTTP 403`, blocked if returning to your root wallet, and guarded atomically on-chain). Export `XChaCha20-Poly1305` + `Ed25519` attested Viewing Keys anytime for tax or compliance verification.
 
 ### Repository map
 
 | Layer | Directory | Stack | Responsibility |
 | :--- | :--- | :--- | :--- |
-| **Terminal UI** | [`frontend/`](frontend/) | Nuxt 3 · TypeScript · `@solana/web3.js` | `115` Phoenix markets, Jupiter & World books, `/portfolio`, `/proof`, lazy-loaded ZK WebWorker |
+| **Terminal UI** | [`frontend/`](frontend/) | Nuxt 3 · TypeScript · `@solana/web3.js` | `115` Phoenix markets, World prediction books, `/portfolio`, `/proof`, lazy-loaded ZK WebWorker |
 | **API & IP Proxy** | [`backend/crates/janus-api/`](backend/crates/janus-api/) | Rust · `axum` · WebSockets | Phoenix WS/REST proxy, native Ember/Phoenix builders, Jupiter Ultra gasless swap, warm blockhashes |
 | **Chain & Forensics** | [`janus-solana`](backend/crates/janus-solana/) · [`janus-auditor`](backend/crates/janus-auditor/) | Rust · Reqwest · Borsh | Solana v1 parser, 6-vector BFS (`Direct SOL`, `Private Fee Payer`, SPL `.owner`, `CreateATA`, `CloseAccount`, writable ALTs) |
-| **Venues & Compliance** | [`janus-venues`](backend/crates/janus-venues/) · [`janus-core`](backend/crates/janus-core/) | Rust | `JupiterPredictionAdapter`, `WorldAdapter`, `JupiterPerpsClient`, oracle quorum guard, OFAC SDN screen, Viewing Keys |
+| **Venues & Compliance** | [`janus-venues`](backend/crates/janus-venues/) · [`janus-core`](backend/crates/janus-core/) | Rust | `WorldAdapter` (plus optional `JupiterPredictionAdapter` flag), oracle quorum guard, OFAC SDN screen, Viewing Keys |
 | **On-chain Guard** | [`programs/janus-guard/`](programs/janus-guard/) | `no_std` Rust **Pinocchio** (`5,816 B`) | Mainnet-live [`JANUsAZb…JBwf`](https://solscan.io/account/JANUsAZbknVW8HVNfNbsYahY7PM37vGpfT4Yb21dJBwf) salted-hash exit guard + immutable Viewing Key PDA |
 
 ## What the on-chain guard enforces
@@ -95,10 +94,8 @@ Every core path ran end-to-end on Solana mainnet through `https://janus.sshal0mm
 
 - **Post-Guard Zero-Link Forensic Audits (`POST /api/audit/unlinkability`, Dec 8):** Both `Root <-> Shield` and `Root <-> Fresh Exit` scored **`Grade A+`** (`linked: false`, `link_count: 0`, `nodes_scanned: 3`, `txs_inspected: 20`, `truncated: false`, `vectors_triggered: []`).
 
-> **Post-recording note:** The demo video was recorded at `16` mainnet transactions; since recording, `janus-guard` (`JANUsAZb…JBwf`) was shrunk to `5,816 B`, deployed live on mainnet (`+3` confirmed txs to `19` total), wired into Shield withdrawals, and paired with 1-click `$0` Judge Demo mode.
-
 <details>
-<summary><strong>Complete 19-transaction Solscan ledger &amp; 7/7 mainnet simulation table</strong></summary>
+<summary><strong>Complete 19-transaction Solscan ledger &amp; live mainnet simulation table</strong></summary>
 
 ### A. Live Phoenix Perpetuals & 1-Click Gas Swap (Dec 7, 2026 · 9 txs)
 
@@ -134,7 +131,7 @@ Every core path ran end-to-end on Solana mainnet through `https://janus.sshal0mm
 | 2 | Guarded Shield SOL exit (`Tag 2`, `0.001 SOL` -> `HpUxbW…`) | Slot `478776234`, `err: null` | `822` guard (`1,272` total) | [`YEeXzPCb…QBQG3u3Lrn`](https://solscan.io/tx/YEeXzPCbEVm4CWp9DCMzAi3K76eBGeHrLktaGW57P2bctRnfb3PTa1hF3uPxzzzPrzGSVhmQ8qgtjQBQG3u3Lrn) |
 | 3 | Viewing Key `AnchorReceipt` PDA (`Tag 1`, `129 B` `JANUSVK1`) | Slot `478776249`, `err: null` | `7,125` guard (`7,425` total) | [`3M2TDtaT…LynHuLYSoK`](https://solscan.io/tx/3M2TDtaTa8yb3ZnpzqdtyTjeZGGyvDJmqjTxS8kW9wiXt6MDU41edJ67JVMVF7sRzwVekc8999ydFbLynHuLYSoK) |
 | - | `simulateTransaction` illegal root self-exit (`Tag 2`) | Aborts atomically | `711` guard (`861` total) | `Custom(24577)` (`0x6001`) |
-| - | `node scripts/mainnet_sim_e2e.mjs` (Dec 8 rerun) | `7 / 7` flows PASS (`err: null`, `0` exit) | `450` - `466,875` CU | Live Helius `simulateTransaction` |
+| - | `node scripts/mainnet_sim_e2e.mjs` (World-only mode) | All enabled flows PASS (`Phoenix 4/4`, `World`, `Shield exits`; `0` exit) | `450` - `426,613` CU | Live Helius `simulateTransaction` |
 
 Full tx breakdown, compute-unit benchmarks, and fee schedules are documented in [`CLAIMS.md`](CLAIMS.md).
 
@@ -144,11 +141,11 @@ Full tx breakdown, compute-unit benchmarks, and fee schedules are documented in 
 
 | Verified property | Explicit boundary |
 | :--- | :--- |
-| **ZK-broken funding & exits (`0` links verified)** | Once collateral enters Phoenix, Jupiter Prediction, or World, order amounts execute in regular USDC and are visible at the venue level (isolated margin only is enabled in Janus). |
+| **ZK-broken funding & exits (`0` links verified)** | Once collateral enters Phoenix Eternal or World, order amounts execute in regular USDC and are visible at the venue level (isolated margin only is enabled in Janus). |
 | **Client-side non-custodial Shield derivation** | Recovery relies on root wallet `signMessage` + Session PIN. Hardware wallets that block arbitrary `signMessage` cannot derive or recover a Shield. |
-| **Venue IP isolation via `janus-api`** | Phoenix, Jupiter, and World APIs never receive user client IPs, while Solana RPC and Privacy Cash relayer requests still transit the `janus-api` host. |
+| **Venue IP isolation via `janus-api`** | Phoenix and World APIs never receive user client IPs, while Solana RPC and Privacy Cash relayer requests still transit the `janus-api` host. |
 | **On-chain `janus-guard` exit enforcement** | Direct Shield SOL/USDC withdrawals in `SessionModal.vue` prepend `AssertExitUnlinkability` (`JANUsAZb…JBwf`) and `/proof` exposes `AnchorReceipt`. Because the Shield is a browser EOA keypair (not a PDA custody vault), `janus-guard` protects Janus-built transactions against buggy UIs or builder tampering rather than blocking a user who exports their Shield key and signs raw transfers outside Janus. |
-| **Jupiter Prediction regional availability** | Jupiter Prediction (`POLY-*`) routes through Polymarket and rejects US-origin server IPs (`HTTP 451 prediction_region_restricted` on the Ashburn US host). **World** prediction markets operate live in all regions on `janus.sshal0mm.dev`, while Jupiter Prediction order building passes `7/7` mainnet simulation from non-US hosts. |
+| **World-only predictions in production** | Live prediction markets run **World (`world.xyz`)** solely across Sports, Crypto, Economics, Weather, Finance, and Politics; the optional `JupiterPredictionAdapter` is disabled by default (`JUPITER_PREDICTION_ENABLED=true` re-enables it for non-US hosts). |
 | **Correlation & rapid test timing** | Rapid Dec 7 verification deposited `5.10 USDC` and withdrew `4.71 USDC` `64` slots (`~25s`) apart for test speed. Real traders should use **Hold in Pool** and $\Delta N$ Timing Shield across incoming pool volume. |
 
 ## Run it yourself
@@ -169,17 +166,17 @@ pnpm --dir frontend install && pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 
-`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`35 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`15/15` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.56 kB` / `97.85 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, `< $5` Jupiter floor `400`, removed `/api/audit/history` `404`).
+`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`35 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`15/15` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.57 kB` / `97.86 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
 
 ### Attributions
 
 - **Phoenix Eternal** & **Ember** for `115` perpetual markets, isolated subaccounts, on-chain TP/SL, and `phUSD` liquidity.
 - **Privacy Cash (`9fhQBbum…`)** for mainnet BN254 Groth16 pools (`917k+` SOL / `109k+` USDC notes).
-- **Jupiter Ultra (`api.jup.ag/ultra/v1`)**, **Jupiter Prediction**, & **World** for gasless `0 SOL` gas swaps and live prediction markets.
+- **World (`world.xyz`)** & **Jupiter Ultra (`api.jup.ag/ultra/v1`)** for live prediction markets and gasless `0 SOL` `USDC -> SOL` gas swaps.
 - **Pinocchio (`anza-xyz/pinocchio`)** & **`0xB10C/ofac-sanctioned-digital-currency-addresses`** for zero-dependency `no_std` SBF primitives and live Treasury SDN screening.
 
 ## What comes next
 
 - **Janus MCP & `janus` CLI for agents:** Expose Shield balances, `Grade A+` unlinkability checks, and isolated perp/prediction execution to chat connectors and terminal agents while keeping Shield signing strictly local.
 - **Multi-Shield rotation & order splitting:** Enable Shield `#0, #1, #2…` rotation and multi-relayer / Jito (`jitodontfront`) routing so strategies and large clips avoid size or timing clustering.
-- **Universal co-signed `janus-guard` coverage:** Extend `JANUsAZb…JBwf` verification across co-signed Phoenix, Jupiter, and World builders plus optional encrypted local conditional stops.
+- **Universal co-signed `janus-guard` coverage:** Extend `JANUsAZb…JBwf` verification across co-signed Phoenix and World builders plus optional encrypted local conditional stops.

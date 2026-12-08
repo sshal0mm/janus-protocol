@@ -32,7 +32,6 @@ const steps = [
     title: 'Trade privately from your Shield',
     items: [
       'World Predictions: $1 min. ~0.0016 SOL to buy, ~0.0030 SOL to sell (first sell opens temp accounts).',
-      'Jupiter Predictions: $5 min. ~0.006 SOL per trade.',
       'Phoenix Perps: ~0.010 SOL one-time account setup, then ~0.0004 SOL per trade. 0.035% taker / 0.005% maker. ~0.19% instant unwrap back to Shield.',
     ],
   },

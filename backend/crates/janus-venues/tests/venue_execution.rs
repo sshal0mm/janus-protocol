@@ -16,13 +16,20 @@ fn prediction_registry_activates_world_only_when_key_present() {
         Err(PredictionError::VenueDisabled(_))
     ));
 
-    let reg_with_world = PredictionRegistry::from_env(client, None, Some("world-test-key".into()));
+    let reg_with_world = PredictionRegistry::from_env(client.clone(), None, Some("world-test-key".into()));
     assert!(reg_with_world.world_enabled());
     assert_eq!(
         reg_with_world.active_venue_ids(),
         vec!["jupiter_prediction", "world"]
     );
     assert!(reg_with_world.get("world").is_ok());
+
+    let reg_world_only = PredictionRegistry::with_venues(client, None, Some("world-test-key".into()), false);
+    assert_eq!(reg_world_only.active_venue_ids(), vec!["world"]);
+    assert!(matches!(
+        reg_world_only.get("jupiter_prediction"),
+        Err(PredictionError::VenueDisabled(_))
+    ));
 }
 
 #[test]

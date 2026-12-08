@@ -66,13 +66,13 @@ check_code "Verify public /api/audit/history leak is removed" 404 GET "http://12
 check_code "Refuse real US Treasury OFAC SDN SOL address" 403 POST "http://127.0.0.1:18080/api/compliance/screen" \
   '{"wallet":"42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi"}'
 check_code "Refuse OFAC SDN address on prediction order build" 403 POST "http://127.0.0.1:18080/api/predictions/order" \
-  '{"venue":"jupiter_prediction","owner_pubkey":"42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi","market_id":"POLY-3215008","is_yes":true,"is_buy":true,"deposit_amount_micro":6000000}'
+  '{"venue":"world","owner_pubkey":"42RLPACwZPx3vYYmxSueqsogfynBDqXK298EDsNoyoHi","market_id":"WXUCL-26DEC082000PSAIAVIL-AVIL","is_yes":true,"is_buy":true,"deposit_amount_micro":2000000}'
 check_code "Refuse direct exit back to root wallet" 403 POST "http://127.0.0.1:18080/api/compliance/exit-check" \
   '{"root_wallet":"9fhQBbumKEFuXtMBDw8AaQyAjCorLGJQiS3skWZdQyQD","recipient":"9fhQBbumKEFuXtMBDw8AaQyAjCorLGJQiS3skWZdQyQD"}'
-check_code "Refuse Jupiter Prediction buy under \$5.00" 400 POST "http://127.0.0.1:18080/api/predictions/order" \
+check_code "Refuse disabled Jupiter Prediction order in World-only mode" 404 POST "http://127.0.0.1:18080/api/predictions/order" \
   '{"venue":"jupiter_prediction","owner_pubkey":"9fhQBbumKEFuXtMBDw8AaQyAjCorLGJQiS3skWZdQyQD","market_id":"POLY-3215008","is_yes":true,"is_buy":true,"deposit_amount_micro":2000000}'
 check_code "GET /api/perps/markets (live Jupiter Perps + Pool Info)" 200 GET "http://127.0.0.1:18080/api/perps/markets"
-check_code "GET /api/predictions/events (live Jupiter Prediction)" 200 GET "http://127.0.0.1:18080/api/predictions/events?limit=2"
+check_code "GET /api/predictions/events (live World Prediction)" 200 GET "http://127.0.0.1:18080/api/predictions/events?venue=world&limit=2"
 check_code "GET /api/privacy/telemetry (live Privacy Cash SOL + USDC trees)" 200 GET "http://127.0.0.1:18080/api/privacy/telemetry"
 
 echo ""

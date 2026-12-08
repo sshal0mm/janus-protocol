@@ -7,11 +7,11 @@ Every measurement below comes directly from running production endpoints, Solana
 ## 1. Live Production Deployment (`https://janus.sshal0mm.dev`, Dec 6, 2026)
 
 - **Stack running in isolated Docker on `nulllabs` (`janus_api`, `janus_web`, `janus_edge`, `janus_tunnel`):**
-  - `GET /api/health` → `HTTP 200` (`service: "janus-api"`, `prediction_venues: ["jupiter_prediction", "world"]`, `world_enabled: true`, `ofac_sol_count: 4`).
+  - `GET /api/health` → `HTTP 200` (`service: "janus-api"`, `prediction_venues: ["world"]`, `world_enabled: true`, `ofac_sol_count: 4`).
   - `GET /api/phoenix/markets` → `HTTP 200` (**`115`** live Phoenix perpetual markets served over gzip/brotli + live WS L2 stream).
   - `GET /api/phoenix/sparks?symbols=SOL,BTC` → `HTTP 200` (`24` hourly candles per symbol).
   - `GET /api/exec/context` → `HTTP 200` (warm Solana blockhash refreshed every `2s` + live priority fee `cu_price_micro_lamports`).
-  - `GET /api/predictions/feed?section=trending&limit=5` → `HTTP 200` (`10` live events across Jupiter Prediction and World).
+  - `GET /api/predictions/feed?section=trending&limit=5` → `HTTP 200` (live World prediction events across `6` categories).
   - Production frontend routes (`/`, `/perps`, `/perps/SOL`, `/predictions`, `/portfolio`, `/proof`) → all **`6 / 6` `HTTP 200`**.
   - `HEAD /circuits/transaction2.wasm` → `HTTP 200` (`3,208,099` bytes served cleanly).
 
@@ -41,7 +41,7 @@ All seven flows below were built end-to-end by `janus-api`, serialized in exact 
   - `0.01 SOL` transfer → `err: null`, **`450 CU`**, **`269 / 1,232 B`**.
   - `$5.00 USDC` transfer + idempotent ATA creation → `err: null`, **`15,394 CU`**, **`437 / 1,232 B`**.
 
-*(Re-verified on Dec 8, 2026 via `node scripts/mainnet_sim_e2e.mjs`: `7/7` PASS locally from a non-US IP, exit code `0`, `err: null` on first trader candidate; from the US-hosted Ashburn server, Jupiter Prediction `POLY-*` order creation returns `HTTP 451 prediction_region_restricted` due to upstream Polymarket geo-policy while Phoenix, World, and Shield exits pass `err: null`. Live user-signed Phoenix Eternal Perps + 1-click Gas Swap + Privacy Cash + World buy/sell + Shield exit + `janus-guard` deploy/exit/PDA mainnet receipts (`19` total txs) are recorded in Section 5 below.)*
+*(Live production runs World-only prediction markets by default because Jupiter Prediction's `POLY-*` flow blocks US server IPs with `unsupported_region`; `JUPITER_PREDICTION_ENABLED=true` re-enables the optional adapter on non-US hosts. All enabled live production flows — Phoenix 4/4, World, and Shield exits — pass `err: null` on `node scripts/mainnet_sim_e2e.mjs`. Live user-signed Phoenix Eternal Perps + 1-click Gas Swap + Privacy Cash + World buy/sell + Shield exit + `janus-guard` deploy/exit/PDA mainnet receipts (`19` total txs) are recorded in Section 5 below.)*
 
 ---
 
@@ -65,8 +65,7 @@ All seven flows below were built end-to-end by `janus-api`, serialized in exact 
   - **Phoenix Eternal (`EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih`):** `0.035%` taker / `0.005%` maker, `~0.010 SOL` one-time Shield onboarding measured live on mainnet (`0.008404 SOL` trader PDA register + `0.001518 SOL` Ember `phUSD` ATA), plus `~0.00238 SOL` first isolated position PDA rent; `~0.19%` Ember instant unwrap fee measured live on mainnet (`$2.00 -> $1.996223 USDC`); optional Janus Flight builder fee when configured.
   - **Privacy Cash (`api3.privacycash.org`):** `0%` on deposit; `0.35%` + account rent (`~0.006 SOL` / `~$0.38 USDC`, measured live as `6,035,000` lamports / `381,225` micro-USDC) on relayed withdrawals (minimum `0.01 SOL` or `$2.00 USDC`).
   - **Jupiter Ultra (`api.jup.ag/ultra/v1`):** Powers Janus's 1-click gasless `USDC -> SOL` Shield gas refill (`POST /api/shield/gas-swap/order` & `/execute`, `$0.25` UI minimum, works at `0.000000 SOL` using sponsored/gasless execution; measured live on mainnet at slot `478577256`: `$0.75 USDC -> +0.012008 SOL`, `~0.02%` fee).
-  - **Jupiter Prediction (`api.jup.ag/prediction/v1`):** `$5.00` minimum buy order + upfront dynamic fee; `0` fee on winning claims (`$1.00`/contract).
-  - **World (`world.xyz`):** Activated when `WORLD_API_KEY` is set (`$1.00` UI minimum); uses `CASH` settlement via partial-signing and `lander.world.xyz`, with `~0.0016 SOL` buy / `~0.0030 SOL` 2-ATA swap rent on DFlow sells.
+  - **World (`world.xyz`):** Primary live prediction venue (`$1.00` UI minimum across Sports, Crypto, Economics, Weather, Finance, and Politics); uses `CASH` settlement via partial-signing and `lander.world.xyz`, with `~0.0016 SOL` buy / `~0.0030 SOL` 2-ATA swap rent on DFlow sells. (Optional `JupiterPredictionAdapter` remains disabled when `WORLD_API_KEY` is active unless `JUPITER_PREDICTION_ENABLED=true` is set on a non-US host.)
 - **Cryptographic vs. Operational Boundaries:**
   - **Non-custodial Shield:** Derived purely in browser WebCrypto from root wallet `signMessage` + Session PIN; backend receives zero private keys (requires wallet software `signMessage`).
   - **Privacy Cash Pools:** Groth16 enforces `extDataHash`, nullifiers, and balance conservation on-chain (`9fhQBbum...`); Privacy Cash remains upgradeable via Squads `AWexibG...`. Once inside plaintext venues, order amounts are public at the venue level (isolated margin only is enabled in Janus).

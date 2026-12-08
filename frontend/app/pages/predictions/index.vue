@@ -298,7 +298,7 @@ useHead({ title: () => `${predSection.value === "trending" ? "Trending" : sectio
           </div>
         </footer>
       </div>
-      <PredPrivacyCard venue="all" venue-label="World and Jupiter" class="hero-side" />
+      <PredPrivacyCard venue="world" venue-label="World" class="hero-side" />
     </section>
 
     <div v-else-if="loading && !events.length" class="hero-wrap">
@@ -357,7 +357,7 @@ useHead({ title: () => `${predSection.value === "trending" ? "Trending" : sectio
           <article class="why-card">
             <MIcon name="storefront" :size="22" />
             <h3>Same Markets, Same Prices</h3>
-            <p>World and Jupiter liquidity, one place. Nothing marked up, nothing hidden.</p>
+            <p>Live World prediction liquidity, routed through your Shield. Nothing marked up, nothing hidden.</p>
           </article>
           <article class="why-card">
             <MIcon name="bolt" :size="22" />

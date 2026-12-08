@@ -101,7 +101,7 @@ const confirmTarget = ref<{ action: 'sell' | 'claim'; pos: any } | null>(null);
 const confirmBusy = ref(false);
 let bookTimer: ReturnType<typeof setInterval> | null = null;
 
-const venue = computed(() => eventData.value?.venue || venueHint.value || 'jupiter_prediction');
+const venue = computed(() => eventData.value?.venue || venueHint.value || 'world');
 const venueLabel = computed(() => (venue.value === 'world' ? 'World' : 'Jupiter'));
 
 /** Apply route-selected outcome/side to a freshly loaded (or seeded) event. */
@@ -128,7 +128,7 @@ async function loadEvent() {
   loadIntent = takeEventIntent(id);
   // Old links (/predictions/POLY-1?venue=…) still work, then the bar shows the clean form.
   if (!parsed.value && id) {
-    const v = String(route.query.venue || 'jupiter_prediction');
+    const v = String(route.query.venue || 'world');
     void navigateTo(eventPath({ venue: v, event_id: id }), { replace: true });
     return;
   }

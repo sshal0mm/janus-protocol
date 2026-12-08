@@ -105,7 +105,7 @@ async function loadPositions() {
   const owner = activeSession.value.pubkey;
   const [predLists, phx] = await Promise.all([
     Promise.all(
-      ['jupiter_prediction', 'world'].map((v) =>
+      ['world'].map((v) =>
         api.getPredictionPositions(owner, v).then(
           (r: any) => (Array.isArray(r?.data) ? r.data : r?.positions || []).map((p: any) => ({ ...p, venue: p.venue || v })),
           (e: unknown) => (log.warn('drawer-positions', e, { venue: v }), []),

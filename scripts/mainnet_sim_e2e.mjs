@@ -631,6 +631,11 @@ async function main() {
     throw new Error(`Local janus-api not healthy on ${API_BASE}: ${health.status}`);
   }
 
+  const activePredVenues = Array.isArray(health.json?.prediction_venues)
+    ? health.json.prediction_venues
+    : ['world'];
+  const jupEnabled = activePredVenues.includes('jupiter_prediction');
+
   const [{ freshStandIn, page }, regTraders] = await Promise.all([
     findFreshStandIn(env.SOLANA_RPC_URL),
     findRegisteredPhoenixTraders(env.SOLANA_RPC_URL),
@@ -638,7 +643,9 @@ async function main() {
 
   const [phoenix, jupPred, worldPred, shieldExit] = await Promise.all([
     isolate('phoenix_perps', () => runPhoenixSuite(env.SOLANA_RPC_URL, freshStandIn, regTraders)),
-    isolate('jupiter_prediction', () => runPredictionSuite(env.SOLANA_RPC_URL, 'jupiter_prediction', freshStandIn)),
+    jupEnabled
+      ? isolate('jupiter_prediction', () => runPredictionSuite(env.SOLANA_RPC_URL, 'jupiter_prediction', freshStandIn))
+      : Promise.resolve({ ok: true, skipped: true, venue: 'jupiter_prediction', reason: 'Disabled (World-only mode)' }),
     isolate('world_prediction', () => runPredictionSuite(env.SOLANA_RPC_URL, 'world', freshStandIn)),
     isolate('shield_exits', () => runShieldExitSuite(env.SOLANA_RPC_URL, freshStandIn)),
   ]);
@@ -646,6 +653,7 @@ async function main() {
   const report = {
     timestamp_utc: new Date().toISOString(),
     cost_spent_usd: 0,
+    active_prediction_venues: activePredVenues,
     stand_in_discovery: {
       helius_page: page,
       fresh_shield_stand_in: redact(freshStandIn),

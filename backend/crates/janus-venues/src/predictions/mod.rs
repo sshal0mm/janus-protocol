@@ -209,7 +209,7 @@ pub trait PredictionVenue: Send + Sync {
 }
 
 pub struct PredictionRegistry {
-    jupiter: Arc<jupiter::JupiterPredictionAdapter>,
+    jupiter: Option<Arc<jupiter::JupiterPredictionAdapter>>,
     world: Option<Arc<world::WorldAdapter>>,
 }
 
@@ -219,10 +219,17 @@ impl PredictionRegistry {
         jup_api_key: Option<String>,
         world_api_key: Option<String>,
     ) -> Self {
-        let jupiter = Arc::new(jupiter::JupiterPredictionAdapter::new(
-            client.clone(),
-            jup_api_key,
-        ));
+        Self::with_venues(client, jup_api_key, world_api_key, true)
+    }
+
+    pub fn with_venues(
+        client: reqwest::Client,
+        jup_api_key: Option<String>,
+        world_api_key: Option<String>,
+        include_jupiter: bool,
+    ) -> Self {
+        let jupiter = include_jupiter
+            .then(|| Arc::new(jupiter::JupiterPredictionAdapter::new(client.clone(), jup_api_key)));
         let world = world_api_key
             .filter(|k| !k.trim().is_empty())
             .map(|k| Arc::new(world::WorldAdapter::new(client, k)));
@@ -230,7 +237,10 @@ impl PredictionRegistry {
     }
 
     pub fn active_venue_ids(&self) -> Vec<&'static str> {
-        let mut ids = vec![self.jupiter.id()];
+        let mut ids = Vec::new();
+        if let Some(j) = &self.jupiter {
+            ids.push(j.id());
+        }
         if let Some(w) = &self.world {
             ids.push(w.id());
         }
@@ -241,8 +251,10 @@ impl PredictionRegistry {
         self.world.is_some()
     }
 
-    pub fn jupiter_adapter(&self) -> &jupiter::JupiterPredictionAdapter {
-        &self.jupiter
+    pub fn jupiter_adapter(&self) -> Result<&jupiter::JupiterPredictionAdapter, PredictionError> {
+        self.jupiter
+            .as_deref()
+            .ok_or_else(|| PredictionError::VenueDisabled("jupiter_prediction".into()))
     }
 
     pub fn world_adapter(&self) -> Result<&world::WorldAdapter, PredictionError> {
@@ -253,7 +265,11 @@ impl PredictionRegistry {
 
     pub fn get(&self, venue_id: &str) -> Result<Arc<dyn PredictionVenue>, PredictionError> {
         match venue_id.trim().to_ascii_lowercase().as_str() {
-            "jupiter_prediction" | "jupiter" => Ok(self.jupiter.clone()),
+            "jupiter_prediction" | "jupiter" => self
+                .jupiter
+                .clone()
+                .map(|j| j as Arc<dyn PredictionVenue>)
+                .ok_or_else(|| PredictionError::VenueDisabled("jupiter_prediction".into())),
             "world" => self
                 .world
                 .clone()
@@ -270,21 +286,31 @@ impl PredictionRegistry {
         query: &str,
         limit: usize,
     ) -> Result<Vec<NormalizedEvent>, PredictionError> {
-        let jup = self.jupiter.search_events(query, limit);
-        let (jup, world) = match &self.world {
-            Some(w) => {
-                let (j, w) = tokio::join!(jup, w.search_events(query, limit));
-                (j, w.ok())
+        let jup_fut = async {
+            match &self.jupiter {
+                Some(j) => Some(j.search_events(query, limit).await),
+                None => None,
             }
-            None => (jup.await, None),
         };
-        let mut events = match (jup, &world) {
-            (Ok(e), _) => e,
-            (Err(e), None) => return Err(e),
-            (Err(_), Some(_)) => Vec::new(),
+        let world_fut = async {
+            match &self.world {
+                Some(w) => Some(w.search_events(query, limit).await),
+                None => None,
+            }
         };
-        events.extend(world.unwrap_or_default());
-        Ok(events)
+        let (jup, world) = tokio::join!(jup_fut, world_fut);
+        let mut events = Vec::new();
+        let mut last_err = None;
+        for res in [jup, world].into_iter().flatten() {
+            match res {
+                Ok(mut ev) => events.append(&mut ev),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        match (events.is_empty(), last_err) {
+            (true, Some(e)) => Err(e),
+            _ => Ok(events),
+        }
     }
 
     /// One page of a home-feed section ("trending" | "live" | "upcoming" | "new") from every
@@ -297,17 +323,22 @@ impl PredictionRegistry {
         start: usize,
         limit: usize,
     ) -> Result<Vec<(String, Vec<NormalizedEvent>, bool)>, PredictionError> {
-        let jup = self.jupiter.list_section(section, category, start, limit);
-        let (jup, world) = match &self.world {
-            Some(w) => {
-                let (j, w) = tokio::join!(jup, w.list_section(section, category, start, limit));
-                (j, Some(w))
+        let jup_fut = async {
+            match &self.jupiter {
+                Some(j) => Some(j.list_section(section, category, start, limit).await),
+                None => None,
             }
-            None => (jup.await, None),
         };
+        let world_fut = async {
+            match &self.world {
+                Some(w) => Some(w.list_section(section, category, start, limit).await),
+                None => None,
+            }
+        };
+        let (jup, world) = tokio::join!(jup_fut, world_fut);
         let mut out = Vec::new();
         let mut last_err = None;
-        for (venue, res) in [("jupiter_prediction", Some(jup)), ("world", world)] {
+        for (venue, res) in [("jupiter_prediction", jup), ("world", world)] {
             match res {
                 Some(Ok((ev, more))) => out.push((venue.to_string(), ev, more)),
                 Some(Err(e)) => {
@@ -329,30 +360,30 @@ impl PredictionRegistry {
     ) -> Result<Vec<NormalizedEvent>, PredictionError> {
         // Degrade gracefully: query venues concurrently and keep whatever succeeds. Only when
         // every enabled venue fails is it an error.
-        let jup = self.jupiter.list_events(limit_per_venue);
-        let (jup, world) = match &self.world {
-            Some(w) => {
-                let (j, w) = tokio::join!(jup, w.list_events(limit_per_venue));
-                (j, Some(w))
+        let jup_fut = async {
+            match &self.jupiter {
+                Some(j) => Some(j.list_events(limit_per_venue).await),
+                None => None,
             }
-            None => (jup.await, None),
         };
+        let world_fut = async {
+            match &self.world {
+                Some(w) => Some(w.list_events(limit_per_venue).await),
+                None => None,
+            }
+        };
+        let (jup, world) = tokio::join!(jup_fut, world_fut);
         let mut events = Vec::new();
         let mut last_err = None;
-        match jup {
-            Ok(mut e) => events.append(&mut e),
-            Err(e) => {
-                tracing::warn!(venue = "jupiter_prediction", error = %e, "venue list failed; serving others");
-                last_err = Some(e);
+        for (venue, res) in [("jupiter_prediction", jup), ("world", world)] {
+            match res {
+                Some(Ok(mut e)) => events.append(&mut e),
+                Some(Err(e)) => {
+                    tracing::warn!(venue, error = %e, "venue list failed; serving others");
+                    last_err = Some(e);
+                }
+                None => {}
             }
-        }
-        match world {
-            Some(Ok(mut e)) => events.append(&mut e),
-            Some(Err(e)) => {
-                tracing::warn!(venue = "world", error = %e, "venue list failed; serving others");
-                last_err = Some(e);
-            }
-            None => {}
         }
         match (events.is_empty(), last_err) {
             (true, Some(e)) => Err(e),
