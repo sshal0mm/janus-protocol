@@ -155,10 +155,14 @@ impl PrivacyCashProxy {
         let resp = self
             .client
             .post(format!("{}{}", self.base_url, path))
+            .timeout(std::time::Duration::from_secs(75))
             .json(body)
             .send()
             .await
-            .map_err(|e| PrivacyProxyError::Http(e.to_string()))?;
+            .map_err(|e| {
+                let kind = if e.is_timeout() { " (timeout after 75s)" } else { "" };
+                PrivacyProxyError::Http(format!("{e}{kind}"))
+            })?;
         Self::read_json(resp).await
     }
 
@@ -167,10 +171,14 @@ impl PrivacyCashProxy {
         let resp = self
             .client
             .post(format!("{}{}", self.base_url, path))
+            .timeout(std::time::Duration::from_secs(75))
             .json(body)
             .send()
             .await
-            .map_err(|e| PrivacyProxyError::Http(e.to_string()))?;
+            .map_err(|e| {
+                let kind = if e.is_timeout() { " (timeout after 75s)" } else { "" };
+                PrivacyProxyError::Http(format!("{e}{kind}"))
+            })?;
         Self::read_json(resp).await
     }
 }

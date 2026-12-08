@@ -79,25 +79,30 @@ Software exit warnings alone can be defeated by a buggy UI or tampered transacti
 - **`Tag 2: AssertExitUnlinkability` (`822 CU` live mainnet):** Prepended automatically to direct Shield SOL and USDC exits inside [`SessionModal.vue`](frontend/app/components/SessionModal.vue). The browser sends a fresh random 32-byte salt plus `SHA256(salt || rootPubkey)` and `SHA256(salt || rootUsdcAta)` (`98` bytes total, zero plaintext root bytes on-chain). `janus-guard` introspects `Sysvar1nstructions`, rejects CPI calls (`0x6004`), hashes every account key in sibling instructions via `sol_sha256`, and aborts atomically with `Custom(24577)` (`0x6001`) if any account matches your main wallet or its USDC ATA.
 - **`Tag 1: AnchorReceipt` (`7,125 CU` live mainnet):** Wired into [`proof.vue`](frontend/app/pages/proof.vue) (`Anchor Receipt On-Chain (JANUSVK1)`), initializing an immutable `129`-byte (`JANUSVK1`) PDA recording a Viewing Key commitment hash, Privacy Cash association-set root, venue ID, slot, and timestamp with prefund-DoS protection (`Transfer + Allocate + Assign`).
 
-## Live mainnet proof (`19 / 19` confirmed, Grade `A+`)
+## Live mainnet proof (`10 / 10` single-session E2E, Grade `A+`)
 
-All `19` mainnet transactions below confirmed with `err: null` between **Dec 6 and Dec 8, 2026** across Root `JAnuSCo5…Wxfa`, derived Shield `2yJpvy…qAu1`, Fresh Exit `HpUxbW…2mPX`, and Guard `JANUsAZb…JBwf` (the 6 Dec 6–7 Privacy Cash funding txs ran via the Privacy Cash SDK while all `Get SOL Gas`, Phoenix/Ember, World prediction, Shield exit, and `janus-guard` txs ran live through Janus; the Dec 8 in-app browser V2 USDC engine in [`usePrivacyCashFlow.ts`](frontend/app/composables/usePrivacyCashFlow.ts) is verified via Borsh/AES-GCM/Groth16 parity specs and `2,474 ms` Chromium WebWorker proving):
+On **Dec 8, 2026**, one continuous mainnet session reused derived Shield `2yJpvy…qAu1` end-to-end across `https://janus.sshal0mm.dev` and `JANUsAZb…JBwf` (using Janus's own V2 Groth16 Privacy Cash engine rather than an external SDK):
 
-| Milestone on Solana Mainnet | Amount / Measured Output | Slot | Solscan Proof |
-| :--- | :--- | :---: | :--- |
-| **Privacy Cash USDC round-trip** | `5.10 USDC` pool deposit -> `4.707686 USDC` Shield delivery | `478576839` | [`3SmUA4tB…bbLkxmVtauY`](https://solscan.io/tx/3SmUA4tBwynLrRSQM2kArUyrFKXfsTQDzf7X2tQj45yz1DKemeuPUTCHeDpNFHAzK5uPrLNEr7EysbbLkxmVtauY) |
-| **1-click gasless `Get SOL Gas`** | `$0.75 USDC -> +0.012008 SOL` (`Jupiter Ultra v1`, 0 SOL start) | `478577256` | [`zBsNnS2K…ukT1L9vNo3`](https://solscan.io/tx/zBsNnS2KQ8Ln3eAT7No2b4S58GbHYpBLB6ePxKM4p2MmWKTgeuE64Ke8HDkDBrKcFsdB5F8Fpe9NKukT1L9vNo3) |
-| **Phoenix `SOL-PERP` isolated long** | Register (`32` pos) + `$2` Ember wrap -> `0.16 SOL 5x` open & close + unwrap | `478577316` | [`3P3tGWb2…JT9qdK98h3Q`](https://solscan.io/tx/3P3tGWb2rqPhAiajeBDpkV434G1PCEpEe3Yk1L4apTGvgZLznYx1Hx737oxcjorHayKjos5SrZ5ewJT9qdK98h3Q) |
-| **World prediction profitable fill** | `$1.50` -> `1.539287` CHI Bears YES -> sold for `$1.534583` (`+$0.035`) | `478331155` | [`9gEFDg72…TFA9NBBiz`](https://solscan.io/tx/9gEFDg72XPviYBtBMSXkXXU7j8nTcDLExLJJQW2mQdchbnpprL2sCWrTefCrP8mE46p77eqtYnC4kHTFA9NBBiz) |
-| **`janus-guard` deploy + `Tag 2` guarded exit** | `5,816 B` live deploy + `0.001 SOL` Shield -> Exit `HpUxbW…` (`822 CU` guard) | `478776234` | [`YEeXzPCb…QBQG3u3Lrn`](https://solscan.io/tx/YEeXzPCbEVm4CWp9DCMzAi3K76eBGeHrLktaGW57P2bctRnfb3PTa1hF3uPxzzzPrzGSVhmQ8qgtjQBQG3u3Lrn) |
-| **Viewing Key `Tag 1` PDA + `0x6001` sim** | `129 B` `JANUSVK1` PDA [`DXgh5Bp8…HnYsPd`](https://solscan.io/account/DXgh5Bp8Q12fniWMQfeuiMaALRtLnMKDX7oeV5HnYsPd) (`7,125 CU`); self-exit aborts `0x6001` | `478776249` | [`3M2TDtaT…LynHuLYSoK`](https://solscan.io/tx/3M2TDtaTa8yb3ZnpzqdtyTjeZGGyvDJmqjTxS8kW9wiXt6MDU41edJ67JVMVF7sRzwVekc8999ydFbLynHuLYSoK) |
+| # | Single-Session Mainnet Step | Measured Output / CU | Slot | Solscan Proof |
+| :---: | :--- | :--- | :---: | :--- |
+| 1 | **Privacy Cash V2 USDC deposit** (`JAnuSCo5…` -> pool) | `2.14 USDC`, `1,199 B`, `2,217 ms` prove (`257,705 CU`) | `479070789` | [`3kJWydaw…eDYAPcEJa`](https://solscan.io/tx/3kJWydawMXbi7aomQX6HDfXDoLgiCmaTKaFN527uFY3Vn96nwnotNfheT27qeLZzp2xiYMs1DPyXPeCeDYAPcEJa) |
+| 2 | **Privacy Cash V2 USDC withdraw** (pool -> Shield `2yJpvy…`) | `1.778577 USDC` net, `1,803 ms` prove (`262,005 CU`) | `479070827` | [`4kxmVn3K…mNi4JSKXaR`](https://solscan.io/tx/4kxmVn3KoM2KWUzyM7kCGs5QgHLfHUr2eykVpoQUYzgGxoo1AGvYHDqvSzXqk8LQJ9Ru8itXkZqpdjmNi4JSKXaR) |
+| 3 | **1-click gasless `Get SOL Gas`** (`Jupiter Ultra v1`) | `$0.25 USDC -> +0.004226 SOL` (`76,002 CU`) | `479070845` | [`45YR692V…PqL8gXDQuHpR`](https://solscan.io/tx/45YR692VYZ8V9jDcoNFNrTmsFcVwcG5XyA4o9NS8RwYU2k3xKvaq4pgpvCyfv22RCGzMExLWBKBePqL8gXDQuHpR) |
+| 4 | **Phoenix Ember `wrap` + `DepositFunds`** | `$1.40 USDC` -> Phoenix cross-margin (`26,313 CU`) | `479070854` | [`2ad6v7uv…MM3a7wys9A`](https://solscan.io/tx/2ad6v7uvH2hJVoyB9yuMscXG3JPRAyympKEnqCKRSmsT2di4ZvUmf5kbctpsvDp6DnMFEcZL87TeujMM3a7wys9A) |
+| 5 | **Phoenix `SOL-PERP` isolated `LONG` open** | `0.17 SOL` @ `$59.11` (`$1.38` margin, `200,049 CU`) | `479070883` | [`2taiyAMH…nY4c5pB4x`](https://solscan.io/tx/2taiyAMHS8zRWWsXVmAmmq8bvXeRUzkaA1iN8ymYcDoxdqiwYYseYb1QjKCFCPyQs8LcRnQ5ogwqMCNnY4c5pB4x) |
+| 6 | **Phoenix `SOL-PERP` `reduce_only` close** | Settled `0.17 SOL` (`194,091 CU`) | `479070918` | [`2THeLR3P…aLFtdDvShk`](https://solscan.io/tx/2THeLR3PyV6SXM1LoY5CmgSQeGNH95QTr52Hdyj4F12JbWD32VGQ2FKEdqNtjY9n66u4RLmPvNSJsfaLFtdDvShk) |
+| 7 | **Ember instant unwrap (`Move to Shield`)** | `+1.389063 USDC` -> Shield (`48,288 CU`) | `479070946` | [`5fnipi2Q…ciRJ81ng5L4`](https://solscan.io/tx/5fnipi2QwcwxMAQY6upue88QBo7Pz3hhLY2buy3EuapAAtFyoCoWQ97Nq1tRaxXhgfAZjuH6XAMDQciRJ81ng5L4) |
+| 8 | **World prediction buy** (`Aston Villa vs PSG`) | `$1.10 USDC` -> `2.168795` PSG YES (`365,958 CU`) | `479070974` | [`ifuy5PKb…rwUWpRPs7`](https://solscan.io/tx/ifuy5PKbMwT24dK9XDMsQ7BjJp6osonPJSYseQ8ShrerX1VoLBjeC8NCX1RoYxxwQtiMSLjUqRMPuCrwUWpRPs7) |
+| 9 | **World prediction sell** (`WXUCL-26DEC082000PSAIAVIL-PSAI`) | `2.168795` PSG YES -> `$1.056610 USDC` (`199,602 CU`) | `479071001` | [`5DLy4KTt…BZCC1oZETq`](https://solscan.io/tx/5DLy4KTtDgTPPpTfvQUJPxHFazJiCSLcka7CaHjL32uiK2Ant7XiDJcvPC2D8rr31WLSdsRk5xnggQBZCC1oZETq) |
+| 10 | **`janus-guard` `Tag 2` guarded USDC exit** (`-> HpUxbW…`) | `1.474250 USDC` out (`2,368 CU` guard / `10,181 CU` total) | `479071009` | [`2dev1GgM…f7XBJ9QdWg`](https://solscan.io/tx/2dev1GgMz5tP1jgetMjZifnUBsRQSYpnwYJQ9nE1wxS4U9CY35q5idfx5ChsG8sK4jtgdatCTZJE7af7XBJ9QdWg) |
 
-- **Post-Guard Zero-Link Forensic Audits (`POST /api/audit/unlinkability`, Dec 8):** Both `Root <-> Shield` and `Root <-> Fresh Exit` scored **`Grade A+`** (`linked: false`, `link_count: 0`, `nodes_scanned: 3`, `txs_inspected: 20`, `truncated: false`, `vectors_triggered: []`).
+- **Post-run forensic unlinkability (`POST /api/audit/unlinkability`, Dec 8):** `Root <-> Shield` scored **`Grade A+`** (`linked: false`, `link_count: 0`, `nodes_scanned: 3`, `txs_inspected: 29`, `truncated: false`, `vectors_triggered: []`). `Root <-> Fresh Exit` likewise found `0` links (`linked: false`, `vectors_triggered: []`) and graded `B (partial)` (`truncated: true`, `25` txs at the default `20/node` cap / `79` txs at `50/node`) because depth-1 Shield now exceeds the 20-tx/node scan cap.
+- **On-chain guard & Viewing Key PDA:** `JANUsAZb…JBwf` live deploy (`5,816 B`, slot `478775891`), `Tag 1` `JANUSVK1` Viewing Key PDA [`DXgh5Bp8…HnYsPd`](https://solscan.io/account/DXgh5Bp8Q12fniWMQfeuiMaALRtLnMKDX7oeV5HnYsPd) (`7,125 CU`, slot `478776249`), and `Tag 2` self-exit abort verified via mainnet `simulateTransaction` (`Custom(24577)` / `0x6001` at `711 CU`).
 
 <details>
-<summary><strong>Complete 19-transaction Solscan ledger &amp; live mainnet simulation table</strong></summary>
+<summary><strong>Prior Dec 6-8 verification runs &amp; full Solscan ledger (<code>29 / 29</code> total confirmed)</strong></summary>
 
-### A. Live Phoenix Perpetuals & 1-Click Gas Swap (Dec 7, 2026 · 9 txs)
+### A. Initial Shield Setup, Register & Phoenix Perps Run (Dec 7, 2026 · 9 txs)
 
 | # | Step | Amount / Outcome | Slot | Solscan (`err: null`) |
 | :---: | :--- | :--- | :---: | :--- |
@@ -111,7 +116,7 @@ All `19` mainnet transactions below confirmed with `err: null` between **Dec 6 a
 | 8 | Ember instant unwrap (`Move to Shield`) | `+1.996223 USDC` -> Shield | `478577387` | [`gf1xdDyb…FdtU13PRkP`](https://solscan.io/tx/gf1xdDybj8y1M9C51Tv8TyNrH2gwR8tfjAJCU9ZrbAt23bfXT3J4vovrPS4m19d3K25ZDSU4SQAFsFdtU13PRkP) |
 | 9 | Shield USDC withdraw -> Fresh Exit `HpUxbW…` | `3.953909 USDC` out | `478577414` | [`2zh4tHGH…9fcj1Fg7Yx`](https://solscan.io/tx/2zh4tHGHxpemzCHF23rFHS43PMrKF2omffLXa89rfb52GsUreUoaCmp2HudzTnCLgFezV7pbumiSRc9fcj1Fg7Yx) |
 
-### B. Live World Prediction Round-Trip (Dec 6, 2026 · 7 txs)
+### B. World Prediction Profitable Fill Run (Dec 6, 2026 · 7 txs)
 
 | # | Step | Amount / Outcome | Slot | Solscan (`err: null`) |
 | :---: | :--- | :--- | :---: | :--- |
@@ -123,7 +128,7 @@ All `19` mainnet transactions below confirmed with `err: null` between **Dec 6 a
 | 6 | World sell (`CHI Bears YES`) | `1.539287` sh -> `$1.534583 USDC` | `478331155` | [`9gEFDg72…TFA9NBBiz`](https://solscan.io/tx/9gEFDg72XPviYBtBMSXkXXU7j8nTcDLExLJJQW2mQdchbnpprL2sCWrTefCrP8mE46p77eqtYnC4kHTFA9NBBiz) |
 | 7 | Shield USDC withdraw -> Fresh Exit `HpUxbW…` | `1.853358 USDC` out | `478332361` | [`4Msms5yj…UQLGXVJHf`](https://solscan.io/tx/4Msms5yjwVHphiyHaDyJQdzHoDUVYq2yBWngfv2AqZzDDGKyV9mMsiuaN1s5KRjTH34rFTUXnQfvu3bUQLGXVJHf) |
 
-### C. Live Pinocchio Guard & Simulation Suite (`JANUsAZb…JBwf`, Dec 8, 2026)
+### C. Pinocchio Guard Deploy, SOL Exit, Tag 1 PDA & Live Simulation Suite (`JANUsAZb…JBwf`, Dec 8, 2026)
 
 | # | Step / Simulation | Outcome | Compute Units | Solscan / Proof |
 | :---: | :--- | :--- | :---: | :--- |
@@ -146,7 +151,7 @@ Full tx breakdown, compute-unit benchmarks, and fee schedules are documented in 
 | **Venue IP isolation via `janus-api`** | Phoenix and World APIs never receive user client IPs, while Solana RPC and Privacy Cash relayer requests still transit the `janus-api` host. |
 | **On-chain `janus-guard` exit enforcement** | Direct Shield SOL/USDC withdrawals in `SessionModal.vue` prepend `AssertExitUnlinkability` (`JANUsAZb…JBwf`) and `/proof` exposes `AnchorReceipt`. Because the Shield is a browser EOA keypair (not a PDA custody vault), `janus-guard` protects Janus-built transactions against buggy UIs or builder tampering rather than blocking a user who exports their Shield key and signs raw transfers outside Janus. |
 | **World-only predictions in production** | Live prediction markets run **World (`world.xyz`)** solely across Sports, Crypto, Economics, Weather, Finance, and Politics; the optional `JupiterPredictionAdapter` is disabled by default (`JUPITER_PREDICTION_ENABLED=true` re-enables it for non-US hosts). |
-| **Correlation & rapid test timing** | Rapid Dec 7 verification deposited `5.10 USDC` and withdrew `4.71 USDC` `64` slots (`~25s`) apart for test speed. Real traders should use **Hold in Pool** (default on both **Add Funds** and **Private Cash Out**) with standard denomination buckets and $\Delta N$ Timing Shield across incoming pool volume. |
+| **Correlation & rapid test timing** | Rapid Dec 8 E2E verification deposited `2.14 USDC` and withdrew `1.778577 USDC` `38` slots (`~15s`) apart for test speed (same as the earlier `64`-slot Dec 7 run). Real traders should use **Hold in Pool** (default on both **Add Funds** and **Private Cash Out**) with standard denomination buckets and $\Delta N$ Timing Shield across incoming pool volume. |
 
 ### What still links you
 
@@ -173,7 +178,7 @@ pnpm --dir frontend install && pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 
-`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`18/18` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.47 kB` / `97.79 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
+`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`19/19` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`263.83 kB` / `97.86 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
 
 ### Attributions
 

@@ -22,6 +22,7 @@ import type { ActiveJanusVault } from '../app/composables/walletState';
 import {
   BN254_FIELD_SIZE,
   generateCsprngBlinding,
+  generateMtuSafeUtxoBlinding,
   planUtxoWithdrawals,
 } from '../app/composables/usePrivacyCash';
 import {
@@ -222,6 +223,33 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     expect(b1).not.toBe(b2);
     expect(b1 < BN254_FIELD_SIZE).toBe(true);
     expect(b2 < BN254_FIELD_SIZE).toBe(true);
+  });
+
+  it('generates 96-bit MTU-safe UTXO blindings keeping serialized transact_spl data <= 760 bytes', async () => {
+    const b1 = generateMtuSafeUtxoBlinding();
+    const b2 = generateMtuSafeUtxoBlinding();
+    expect(b1).not.toBe(b2);
+    expect(b1 < (1n << 96n)).toBe(true);
+    expect(b1.toString().length).toBeLessThanOrEqual(29);
+    const encKey = crypto.getRandomValues(new Uint8Array(32));
+    const enc1 = await encryptUtxoV2(encKey, {
+      amountMicro: '2140000',
+      blinding: b1.toString(),
+      index: 109900,
+      mintAddress: USDC_MINT_PK.toBase58(),
+    });
+    const enc2 = await encryptUtxoV2(encKey, {
+      amountMicro: '0',
+      blinding: b2.toString(),
+      index: 109901,
+      mintAddress: USDC_MINT_PK.toBase58(),
+    });
+    const ixData = serializeProofAndExtData(
+      { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64) },
+      Array.from({ length: 7 }, () => new Uint8Array(32)),
+      { extAmount: 2_140_000n, fee: 0n, encryptedOutput1: enc1, encryptedOutput2: enc2 },
+    );
+    expect(ixData.length).toBeLessThanOrEqual(760);
   });
 
   it('persists multiple unspent Privacy Cash notes per owner encrypted without overwriting', async () => {

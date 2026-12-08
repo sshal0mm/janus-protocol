@@ -37,6 +37,21 @@ export function generateCsprngBlinding(): bigint {
 }
 
 /**
+ * Generates a 96-bit CSPRNG UTXO output blinding (<= 29 decimal digits). Two AES-GCM V2
+ * encrypted outputs with 96-bit blindings keep `transact_spl` deposit V0 txs comfortably under
+ * Solana's 1,232-byte MTU limit (2^66x more entropy than stock `Math.random()`).
+ */
+export function generateMtuSafeUtxoBlinding(): bigint {
+  const buf = new Uint8Array(12); // 96 bits (max 29 decimal digits)
+  globalThis.crypto.getRandomValues(buf);
+  let val = 0n;
+  for (const byte of buf) {
+    val = (val << 8n) | BigInt(byte);
+  }
+  return val;
+}
+
+/**
  * Explicitly decomposes a withdrawal across Privacy Cash's 2-in-1-out JoinSplit limit so
  * holdings split over >2 UTXOs NEVER get silently truncated (`isPartial: true`).
  */
@@ -172,6 +187,7 @@ export function usePrivacyCash() {
     STANDARD_BUCKETS_USDC,
     RECOMMENDED_SOL_GAS_PROVISION,
     generateCsprngBlinding,
+    generateMtuSafeUtxoBlinding,
     planUtxoWithdrawals,
     checkpointStartOffset,
     readStartOffset,

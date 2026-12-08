@@ -15,6 +15,7 @@ import {
   BN254_FIELD_SIZE,
   PRIVACY_CASH_SIGN_MESSAGE,
   generateCsprngBlinding,
+  generateMtuSafeUtxoBlinding,
   proveInWorker,
 } from './usePrivacyCash';
 import { decryptNotesBackup, encryptNotesBackup } from './useSessionKey';
@@ -502,10 +503,9 @@ export async function depositUsdcToPrivacyCash(opts: {
   const keys = await getPrivacyCashKeys(opts.signerPubkey, opts.signMessage);
 
   opts.onStage?.('Fetching live Privacy Cash Merkle root...');
-  const [tel, altRes, execCtx] = await Promise.all([
+  const [tel, altRes] = await Promise.all([
     opts.api.getPrivacyTelemetry(),
     opts.api.getPrivacyAlt(),
-    opts.api.getExecContext(),
   ]);
   const root = String(tel?.trees?.usdc?.root || '');
   const nextIndex = Number(tel?.trees?.usdc?.next_index ?? 0);
@@ -518,7 +518,7 @@ export async function depositUsdcToPrivacyCash(opts: {
   const inCommitments = inBlinding.map((b) => utxoCommitment(hash, '0', keys.utxoPubkey, b, mintField));
   const inNullifiers = inCommitments.map((c) => utxoNullifier(hash, c, 0, keys.utxoPrivKeyV2));
 
-  const outBlinding = [generateCsprngBlinding().toString(), generateCsprngBlinding().toString()];
+  const outBlinding = [generateMtuSafeUtxoBlinding().toString(), generateMtuSafeUtxoBlinding().toString()];
   const outAmount = [amountMicro.toString(), '0'];
   const outCommitments = outAmount.map((amt, i) =>
     utxoCommitment(hash, amt, keys.utxoPubkey, outBlinding[i]!, mintField),
@@ -614,6 +614,7 @@ export async function depositUsdcToPrivacyCash(opts: {
     data: serializedIxData as any,
   });
 
+  const execCtx = await opts.api.getExecContext();
   const altState = AddressLookupTableAccount.deserialize(b64ToBytes(altRes.data_base64));
   const alt = new AddressLookupTableAccount({ key: PRIVACY_CASH_ALT_ADDRESS, state: altState });
 
@@ -624,7 +625,7 @@ export async function depositUsdcToPrivacyCash(opts: {
       instructions: [
         ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
         ...(withPriority
-          ? [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.min(400_000, execCtx.cu_price_micro_lamports || 100_000) })]
+          ? [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.max(250_000, Math.min(400_000, execCtx.cu_price_micro_lamports || 250_000)) })]
           : []),
         depositIx,
       ],
@@ -633,6 +634,9 @@ export async function depositUsdcToPrivacyCash(opts: {
   let vtx = new VersionedTransaction(buildMsg(true));
   if (vtx.serialize().length > 1232) {
     vtx = new VersionedTransaction(buildMsg(false));
+  }
+  if (vtx.serialize().length > 1232) {
+    throw new Error(`Privacy Cash deposit transaction exceeded Solana 1,232-byte MTU (${vtx.serialize().length} B).`);
   }
 
   opts.onStage?.('Approve Privacy Cash USDC deposit in your wallet...');
@@ -739,7 +743,7 @@ export async function withdrawNoteFromPrivacyCash(opts: {
   const inNullifier0 = utxoNullifier(hash, opts.note.commitment, leafIndex, opts.keys.utxoPrivKeyV2);
   const inNullifier1 = utxoNullifier(hash, dummyCommitment, 0, opts.keys.utxoPrivKeyV2);
 
-  const outBlinding = [generateCsprngBlinding().toString(), generateCsprngBlinding().toString()];
+  const outBlinding = [generateMtuSafeUtxoBlinding().toString(), generateMtuSafeUtxoBlinding().toString()];
   const outCommitments = [
     utxoCommitment(hash, '0', opts.keys.utxoPubkey, outBlinding[0]!, mintField),
     utxoCommitment(hash, '0', opts.keys.utxoPubkey, outBlinding[1]!, mintField),
