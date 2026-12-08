@@ -190,6 +190,7 @@ node scripts/mainnet_sim_e2e.mjs
 ## What comes next
 
 - **Face ID, Touch ID & device keychain unlock:** Add a passkey (WebAuthn PRF) or OS keychain secret as the second factor next to the wallet signature, so users unlock with Face ID or Touch ID instead of typing a PIN and a phished signature is useless without the user's device.
+- **Private position sizes, not just private wallets:** Today Janus hides *who* is trading, while sizes and leverage stay public under the Shield on Phoenix and World. Next, route orders through a confidential execution layer (for example a TEE rollup) so position sizes stay hidden too, without leaving the venues that hold the real liquidity.
 - **Janus MCP & `janus` CLI for agents:** Expose Shield balances, `Grade A+` unlinkability checks, and isolated perp/prediction execution to chat connectors and terminal agents while keeping Shield signing strictly local.
 - **Multi-Shield rotation & order splitting:** Enable Shield `#0, #1, #2…` rotation and multi-relayer / Jito (`jitodontfront`) routing so strategies and large clips avoid size or timing clustering.
 - **Universal co-signed `janus-guard` coverage:** Extend `JANUsAZb…JBwf` verification across co-signed Phoenix and World builders plus optional encrypted local conditional stops.
