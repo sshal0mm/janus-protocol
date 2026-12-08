@@ -187,6 +187,7 @@ node scripts/mainnet_sim_e2e.mjs
 - **Privacy Cash (`9fhQBbum…`)** for mainnet BN254 Groth16 pools (`917k+` SOL / `109k+` USDC notes).
 - **World (`world.xyz`)** & **Jupiter Ultra (`api.jup.ag/ultra/v1`)** for live prediction markets and gasless `0 SOL` `USDC -> SOL` gas swaps.
 - **Pinocchio (`anza-xyz/pinocchio`)** & **`0xB10C/ofac-sanctioned-digital-currency-addresses`** for zero-dependency `no_std` SBF primitives and live Treasury SDN screening.
+- **Helius RPC** & **Orbflare** for Solana mainnet RPC reads, simulations, forensic graph scanning, and transaction submission.
 
 ## What comes next
 
