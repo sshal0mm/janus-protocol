@@ -8,7 +8,10 @@ import {
   buildAndSignViewingEnvelope,
   buildAssertExitUnlinkabilityIx,
   buildDomainDerivationMessage,
+  buildInstantUnlockMessage,
   decryptNotesBackup,
+  deriveInstantSessionKeypair,
+  deriveInstantViewingKeyBytes,
   deriveSessionKeypair,
   deriveViewingKeyBytes,
   deriveViewingKeyFromEntropy,
@@ -444,5 +447,23 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     expect(loaded).toHaveLength(2);
     expect(loaded.map((n) => n.commitment).sort()).toEqual(['comm_legacy', 'comm_new']);
     delete (globalThis as any).window;
+  });
+
+  it('supports deterministic 1-click instant unlock without a PIN while remaining isolated from PIN-derived keys', async () => {
+    const msg = new TextDecoder().decode(buildInstantUnlockMessage('janus.app', 'mainnet-beta', 0));
+    expect(msg).toContain('Janus Private Wallet Unlock v2');
+    expect(msg).toContain('Domain: janus.app');
+
+    const k1 = await deriveInstantSessionKeypair(sigA, 'janus.app', 0);
+    const k2 = await deriveInstantSessionKeypair(sigA, 'janus.app', 0);
+    const kOtherDomain = await deriveInstantSessionKeypair(sigA, 'other.app', 0);
+    const kPin = await deriveSessionKeypair(sigA, 'strong-pin-99', 'janus.app', 0);
+    const vkInstant = await deriveInstantViewingKeyBytes(sigA, 'audit-2026', 0, 'mainnet-beta');
+
+    expect(k1.publicKey.toBase58()).toBe(k2.publicKey.toBase58());
+    expect(k1.publicKey.toBase58()).not.toBe(kOtherDomain.publicKey.toBase58());
+    expect(k1.publicKey.toBase58()).not.toBe(kPin.publicKey.toBase58());
+    expect(vkInstant).toHaveLength(32);
+    expect(Array.from(vkInstant)).not.toEqual(Array.from(k1.secretKey.slice(0, 32)));
   });
 });

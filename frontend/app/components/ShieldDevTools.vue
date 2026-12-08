@@ -6,6 +6,7 @@
  */
 import { Sparkles } from 'lucide-vue-next';
 import { computed, onMounted, ref } from 'vue';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { useJanusApi } from '../composables/useJanusApi';
 import {
   RECOMMENDED_SOL_GAS_PROVISION,
@@ -16,10 +17,13 @@ import {
   proveInWorker,
   readStartOffset,
 } from '../composables/usePrivacyCash';
+import type { PendingPrivacyNote } from '../composables/usePrivacyCashFlow';
+import { useSessionKey } from '../composables/useSessionKey';
 import { useSolanaWallet } from '../composables/useSolanaWallet';
 
 const emit = defineEmits<{ (e: 'open-connect'): void }>();
 const api = useJanusApi();
+const { activeSession } = useSessionKey();
 const { rootPubkey, signMessage, signRootTransaction } = useSolanaWallet();
 
 const errorMsg = ref<string | null>(null);
@@ -31,6 +35,8 @@ const postDepositNotes = ref(12);
 const telemetry = ref<any>(null);
 const shieldResult = ref<any>(null);
 const scannedNotesMicro = ref<bigint[]>([]);
+const recoveredNotes = ref<PendingPrivacyNote[]>([]);
+const restoreStatusMsg = ref<string | null>(null);
 const scanStatusMsg = ref<string | null>(null);
 const proofStatusMsg = ref<string | null>(null);
 const signedDepositB64 = ref('');
@@ -50,6 +56,7 @@ const utxoPlanPreview = computed(() =>
 async function handleScanShieldedPool() {
   errorMsg.value = null;
   scanStatusMsg.value = null;
+  restoreStatusMsg.value = null;
   busy.value = true;
   try {
     if (!telemetry.value) {
@@ -58,8 +65,8 @@ async function handleScanShieldedPool() {
     const nextIdx = Number(telemetry.value?.trees?.usdc?.next_index ?? 0);
     const startOffset = rootPubkey.value
       ? readStartOffset(rootPubkey.value, 'usdc')
-      : Math.max(0, nextIdx - 25);
-    const scanStart = Math.max(startOffset, Math.max(0, nextIdx - 50));
+      : Math.max(0, nextIdx - 250);
+    const scanStart = Math.min(startOffset, Math.max(0, nextIdx - 250));
 
     const rangeRes = await api.getPrivacyUtxosRange(scanStart, nextIdx, 'usdc');
     const outputs: string[] = (
@@ -70,8 +77,9 @@ async function handleScanShieldedPool() {
           : []
     ).filter((x: unknown): x is string => typeof x === 'string' && x.length >= 72);
 
-    if (!rootPubkey.value) {
+    if (!rootPubkey.value && !activeSession.value) {
       scannedNotesMicro.value = [];
+      recoveredNotes.value = [];
       scanStatusMsg.value = `Scanned [${scanStart}..${nextIdx}] (${outputs.length} pool outputs · connect wallet to decrypt your V2 notes).`;
       await refreshTimingScore();
       return;
@@ -83,31 +91,68 @@ async function handleScanShieldedPool() {
     ]);
     const lightWasm = await WasmFactory.getInstance();
     const poseidonHash = (arr: string[]) => lightWasm.poseidonHashString(arr);
-    const keys = await flow.getPrivacyCashKeys(rootPubkey.value, signMessage);
 
-    const decrypted: Array<{ amountMicro: bigint; nullifier0: string; nullifier1: string }> = [];
+    const keyScopes: Array<{ ownerPubkey: string; keys: Awaited<ReturnType<typeof flow.getPrivacyCashKeys>> }> = [];
+    if (rootPubkey.value) {
+      keyScopes.push({
+        ownerPubkey: rootPubkey.value,
+        keys: await flow.getPrivacyCashKeys(rootPubkey.value, signMessage),
+      });
+    }
+    if (activeSession.value) {
+      const kp = activeSession.value.keypair;
+      keyScopes.push({
+        ownerPubkey: activeSession.value.pubkey,
+        keys: await flow.getPrivacyCashKeys(kp.publicKey.toBase58(), async (msg) =>
+          ed25519.sign(msg, kp.secretKey.slice(0, 32)),
+        ),
+      });
+    }
+
+    const decrypted: Array<{
+      note: PendingPrivacyNote;
+      nullifier0: string;
+      nullifier1: string;
+    }> = [];
+    const seenCommitments = new Set<string>();
     for (const hex of outputs) {
-      try {
-        const utxo = await flow.decryptUtxoV2(keys.encryptionKeyV2, flow.hexToBytes(hex));
-        const { nullifier0Pda, nullifier1Pda } = flow.computeUtxoNullifierPdas(
-          poseidonHash,
-          utxo.amountMicro,
-          keys.utxoPubkey,
-          utxo.blinding,
-          utxo.index,
-          keys.utxoPrivKeyV2,
-        );
-        decrypted.push({
-          amountMicro: BigInt(utxo.amountMicro),
-          nullifier0: nullifier0Pda.toBase58(),
-          nullifier1: nullifier1Pda.toBase58(),
-        });
-      } catch {
-        // Output belongs to another pool participant; ignore cleanly.
+      for (const scope of keyScopes) {
+        try {
+          const utxo = await flow.decryptUtxoV2(scope.keys.encryptionKeyV2, flow.hexToBytes(hex));
+          if (BigInt(utxo.amountMicro || '0') <= 0n) continue;
+          const { commitment, nullifier0Pda, nullifier1Pda } = flow.computeUtxoNullifierPdas(
+            poseidonHash,
+            utxo.amountMicro,
+            scope.keys.utxoPubkey,
+            utxo.blinding,
+            utxo.index,
+            scope.keys.utxoPrivKeyV2,
+          );
+          if (seenCommitments.has(commitment)) continue;
+          seenCommitments.add(commitment);
+          decrypted.push({
+            note: {
+              ownerPubkey: scope.ownerPubkey,
+              amountMicro: utxo.amountMicro,
+              blinding: utxo.blinding,
+              index: utxo.index,
+              mintAddress: utxo.mintAddress,
+              commitment,
+              encryptedHex: hex,
+              depositSignature: 'recovered-from-pool',
+              createdAtUnix: Math.floor(Date.now() / 1000),
+            },
+            nullifier0: nullifier0Pda.toBase58(),
+            nullifier1: nullifier1Pda.toBase58(),
+          });
+        } catch {
+          // Output belongs to another pool participant or scope; ignore cleanly.
+        }
       }
     }
 
     const unspentAmounts: bigint[] = [];
+    const unspentNotes: PendingPrivacyNote[] = [];
     if (decrypted.length > 0) {
       const pdas = decrypted.flatMap((d) => [d.nullifier0, d.nullifier1]);
       const spentFlags: boolean[] = [];
@@ -118,15 +163,43 @@ async function handleScanShieldedPool() {
       for (let i = 0; i < decrypted.length; i++) {
         const isSpent = Boolean(spentFlags[i * 2]) || Boolean(spentFlags[i * 2 + 1]);
         if (!isSpent) {
-          unspentAmounts.push(decrypted[i]!.amountMicro);
+          unspentAmounts.push(BigInt(decrypted[i]!.note.amountMicro));
+          unspentNotes.push(decrypted[i]!.note);
         }
       }
     }
 
-    checkpointStartOffset(rootPubkey.value, 'usdc', nextIdx);
+    if (rootPubkey.value) {
+      checkpointStartOffset(rootPubkey.value, 'usdc', nextIdx);
+    }
     scannedNotesMicro.value = unspentAmounts;
+    recoveredNotes.value = unspentNotes;
     scanStatusMsg.value = `Scanned [${scanStart}..${nextIdx}] (${outputs.length} pool outputs · ${decrypted.length} yours · ${unspentAmounts.length} unspent via batched nullifier RPC check).`;
     await refreshTimingScore();
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleRestoreRecoveredNotes() {
+  if (!recoveredNotes.value.length) return;
+  errorMsg.value = null;
+  restoreStatusMsg.value = null;
+  busy.value = true;
+  try {
+    const flow = await import('../composables/usePrivacyCashFlow');
+    const vk = activeSession.value?.viewingKeyBytes;
+    for (const note of recoveredNotes.value) {
+      if (vk) {
+        const scope = activeSession.value && note.ownerPubkey === activeSession.value.pubkey ? 'shield' : 'root';
+        await flow.addPendingPrivacyNoteEncrypted(note, vk, scope);
+      } else {
+        flow.addPendingPrivacyNote(note);
+      }
+    }
+    restoreStatusMsg.value = `Restored ${recoveredNotes.value.length} unspent note(s) into Add Funds / Cash Out.`;
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -291,6 +364,13 @@ async function refreshTimingScore() {
       </div>
 
       <p v-if="scanStatusMsg" class="text-muted desc mono">{{ scanStatusMsg }}</p>
+      <div v-if="recoveredNotes.length" class="jn-well restore-well">
+        <span class="text-xs text-muted">Found {{ recoveredNotes.length }} unspent pool note(s) across last 250 outputs.</span>
+        <button type="button" class="btn-primary mini-cta" :disabled="busy" @click="handleRestoreRecoveredNotes">
+          Restore Found Notes
+        </button>
+      </div>
+      <p v-if="restoreStatusMsg" class="text-long desc mono">{{ restoreStatusMsg }}</p>
       <p v-if="proofStatusMsg" class="text-long desc mono">{{ proofStatusMsg }}</p>
 
       <div v-if="shieldResult" class="jn-well shield-well">
@@ -422,6 +502,17 @@ async function refreshTimingScore() {
   margin: 0;
   font-size: var(--jn-text-sm);
   word-break: break-word;
+}
+.restore-well {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.restore-well .mini-cta {
+  width: auto;
+  flex-shrink: 0;
 }
 
 @media (max-width: 540px) {

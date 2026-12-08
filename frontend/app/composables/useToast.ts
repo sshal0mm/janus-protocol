@@ -17,7 +17,10 @@ export function useToast() {
 
   function push(item: Omit<ToastItem, 'id'>, ttlMs = 5500) {
     const id = `toast-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
-    toasts.value = [...toasts.value.slice(-3), { ...item, id }];
+    const deduped = toasts.value.filter(
+      (t) => !(t.kind === item.kind && t.title === item.title && (t.detail || '') === (item.detail || '')),
+    );
+    toasts.value = [...deduped.slice(-3), { ...item, id }];
     if (ttlMs > 0 && typeof setTimeout !== 'undefined') {
       setTimeout(() => dismiss(id), ttlMs);
     }

@@ -330,10 +330,13 @@ fn viewing_keys_encrypt_attest_reject_tampering_and_support_x25519_auditor_wrapp
         venue: "jupiter_perps".into(),
         deposited_usdc: MicroUsd(50_000_000),
         realized_pnl_usdc: SignedMicroUsd(14_250_000),
+        unrealized_pnl_usdc: None,
         fees_paid_usdc: MicroUsd(350_000),
+        fees_excluded: false,
         net_exit_usdc: MicroUsd(63_900_000),
         association_set_root_hex: "0a".repeat(32),
         tx_signatures: vec!["5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".into()],
+        accounting_note: None,
         issued_at_unix: 1_796_500_000,
     };
 

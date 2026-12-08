@@ -72,7 +72,7 @@ const steps = computed(() => [
     note: usdcNotes.value !== null ? `Hidden among ${fmt(usdcNotes.value)} USDC deposits.` : 'Breaks the link between deposit and trade.',
     live: usdcNotes.value !== null,
   },
-  { icon: 'key', title: 'Janus Shield', note: 'A fresh key that signs every order for you.' },
+  { icon: 'key', title: 'Private Trading Wallet', note: 'Signs every order in your browser. Zero pop-ups.' },
 ]);
 </script>
 

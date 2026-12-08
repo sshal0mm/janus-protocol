@@ -39,13 +39,14 @@ const { toasts, dismiss } = useToast();
 <style scoped>
 .toast-stack {
   position: fixed;
+  top: 72px;
   right: 16px;
-  bottom: 16px;
   z-index: 95;
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
 }
 
 .toast-card {
@@ -53,6 +54,7 @@ const { toasts, dismiss } = useToast();
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  pointer-events: auto;
 }
 
 .toast-icon {

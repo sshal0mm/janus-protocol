@@ -11,31 +11,31 @@ type Seg = { t: string; hl?: boolean };
 const points: { icon: string; title: string; body: Seg[] }[] = [
   {
     icon: 'shield_lock',
-    title: 'Your Private Shield',
+    title: 'Your Private Trading Wallet',
     body: [
       {
-        t: 'A self-custodial Solana address, created on your device from your wallet and PIN, that only you can unlock or recover, so Janus never holds your funds.',
+        t: 'Approve once in your wallet to open a private trading wallet right in your browser (with an optional PIN lock). Only you hold the keys, and you get zero pop-ups while trading.',
       },
     ],
   },
   {
     icon: 'visibility_off',
-    title: 'Private Funding',
-    body: [{ t: 'Funds move through Privacy Cash, so your trades on Phoenix and World never link back to your main wallet.' }],
+    title: 'Untraceable Funding',
+    body: [{ t: 'Deposit and cash out USDC through Privacy Cash so your trades on Phoenix and World never link back to your main wallet.' }],
   },
   {
     icon: 'payments',
-    title: 'Clear Fees',
+    title: 'Simple, Honest Fees',
     body: [
-      { t: 'Phoenix trades cost ' },
+      { t: 'Phoenix perps charge ' },
       { t: '0.035%', hl: true },
-      { t: ' when they fill instantly and ' },
+      { t: ' taker / ' },
       { t: '0.005%', hl: true },
-      { t: ' when they wait in the order book, plus a small one-time fee to open your Phoenix account. Withdrawing through Privacy Cash costs ' },
+      { t: ' maker (plus a small one-time Phoenix account setup), instant collateral unwrap costs ' },
+      { t: '~0.19%', hl: true },
+      { t: ', and private Privacy Cash withdrawals cost ' },
       { t: '0.35%', hl: true },
-      { t: ', and an instant USDC withdrawal from Phoenix costs ' },
-      { t: '$0.50', hl: true },
-      { t: '.' },
+      { t: ' + ~$0.38 network rent.' },
     ],
   },
 ];

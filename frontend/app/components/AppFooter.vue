@@ -11,7 +11,7 @@ import PhoenixLogo from './perps/PhoenixLogo.vue';
         <NuxtLink to="/predictions" aria-label="Janus home"><JanusWordmark :height="34" /></NuxtLink>
         <span class="powered" aria-label="Powered by Phoenix and World">
           Powered by
-          <span class="pw"><PhoenixLogo :height="13" /></span>
+          <span class="pw"><PhoenixLogo :height="13" /><span class="sr-only">Phoenix</span></span>
           <span class="pw-sep" aria-hidden="true">·</span>
           <span class="pw"><VenueLogo venue="world" :size="17" /> World</span>
         </span>
@@ -74,6 +74,17 @@ import PhoenixLogo from './perps/PhoenixLogo.vue';
   gap: 6px;
   font-weight: 600;
   color: var(--jn-text);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .foot-links {
   margin-left: auto;

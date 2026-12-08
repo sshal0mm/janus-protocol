@@ -29,10 +29,16 @@ pub struct AuditSessionPayload {
     pub venue: String,
     pub deposited_usdc: MicroUsd,
     pub realized_pnl_usdc: SignedMicroUsd,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrealized_pnl_usdc: Option<SignedMicroUsd>,
     pub fees_paid_usdc: MicroUsd,
+    #[serde(default)]
+    pub fees_excluded: bool,
     pub net_exit_usdc: MicroUsd,
     pub association_set_root_hex: String,
     pub tx_signatures: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounting_note: Option<String>,
     pub issued_at_unix: i64,
 }
 

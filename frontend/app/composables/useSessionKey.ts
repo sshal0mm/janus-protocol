@@ -202,6 +202,25 @@ function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
 }
 
 /**
+ * Builds an explicit domain- and cluster-bound message for 1-click private wallet unlock (no PIN).
+ */
+export function buildInstantUnlockMessage(
+  domain: string,
+  cluster: string,
+  sessionIndex: number,
+): Uint8Array {
+  const cleanDomain = domain.trim().toLowerCase();
+  const payload = [
+    'Janus Private Wallet Unlock v2',
+    `Domain: ${cleanDomain}`,
+    `Cluster: ${cluster.trim()}`,
+    `Vault Index: ${sessionIndex}`,
+    'Approve once to unlock your private trading wallet on this device.',
+  ].join('\n');
+  return enc(payload);
+}
+
+/**
  * Builds an explicit domain- and cluster-bound message for 2-factor Janus Shield derivation.
  */
 export function buildDomainDerivationMessage(
@@ -272,8 +291,42 @@ async function hkdfExpand32(ikm: Uint8Array, saltStr: string, infoStr: string): 
 }
 
 /**
- * 2-Factor Janus Shield keypair derivation: requires BOTH wallet signature bytes AND user Session PIN.
- * A phished signature alone yields zero access to derived funds.
+ * 1-Click instant private wallet keypair derivation (zero PIN friction, domain- and cluster-bound).
+ */
+export async function deriveInstantSessionKeypair(
+  signatureBytes: Uint8Array,
+  domain: string,
+  sessionIndex: number,
+): Promise<Keypair> {
+  if (signatureBytes.length < 32) {
+    throw new Error('Expected Ed25519 signature of at least 32 bytes');
+  }
+  const seed = await hkdfExpand32(
+    signatureBytes,
+    'janus:v2:instant-shield-salt',
+    `janus:v2:instant-ed25519:${domain.trim().toLowerCase()}:${sessionIndex}`,
+  );
+  return Keypair.fromSeed(seed);
+}
+
+/**
+ * 1-Click instant domain-separated Viewing Key derivation (mathematically separate from spend seed).
+ */
+export async function deriveInstantViewingKeyBytes(
+  signatureBytes: Uint8Array,
+  scopeId: string,
+  sessionIndex = 0,
+  cluster = 'mainnet-beta',
+): Promise<Uint8Array> {
+  if (signatureBytes.length < 32) {
+    throw new Error('Expected Ed25519 signature of at least 32 bytes');
+  }
+  return deriveViewingKeyFromEntropy(signatureBytes, cluster, sessionIndex, scopeId);
+}
+
+/**
+ * 2-Factor Janus Shield keypair derivation: combines wallet signature bytes with a user passphrase/PIN via PBKDF2-HMAC-SHA256 (210k rounds) + HKDF.
+ * Use a strong passphrase (12+ chars) if you need resistance against offline brute-force in the event a signature is phished.
  */
 export async function deriveSessionKeypair(
   signatureBytes: Uint8Array,
@@ -350,10 +403,13 @@ export async function buildAndSignViewingEnvelope(opts: {
   venue: string;
   depositedUsdcMicro: number;
   realizedPnlUsdcMicro: number;
+  unrealizedPnlUsdcMicro?: number;
   feesPaidUsdcMicro: number;
+  feesExcluded?: boolean;
   netExitUsdcMicro: number;
   associationSetRootHex: string;
   txSignatures: string[];
+  accountingNote?: string;
   scopeId?: string;
   issuedAtUnix?: number;
 }) {
@@ -375,10 +431,15 @@ export async function buildAndSignViewingEnvelope(opts: {
     venue: opts.venue,
     deposited_usdc: opts.depositedUsdcMicro,
     realized_pnl_usdc: opts.realizedPnlUsdcMicro,
+    ...(opts.unrealizedPnlUsdcMicro !== undefined
+      ? { unrealized_pnl_usdc: opts.unrealizedPnlUsdcMicro }
+      : {}),
     fees_paid_usdc: opts.feesPaidUsdcMicro,
+    fees_excluded: Boolean(opts.feesExcluded),
     net_exit_usdc: opts.netExitUsdcMicro,
     association_set_root_hex: rootHex,
     tx_signatures: opts.txSignatures,
+    ...(opts.accountingNote ? { accounting_note: opts.accountingNote } : {}),
     issued_at_unix: issuedAt,
   };
 
@@ -543,7 +604,7 @@ export function useSessionKey() {
 
   async function deriveAndActivate(opts: {
     signMessage: (msg: Uint8Array) => Promise<Uint8Array>;
-    sessionPin: string;
+    sessionPin?: string;
     sessionIndex: number;
     domain?: string;
     cluster?: string;
@@ -552,17 +613,17 @@ export function useSessionKey() {
       opts.domain ||
       (typeof window !== 'undefined' ? window.location.host || 'localhost' : 'localhost');
     const cluster = opts.cluster || 'mainnet-beta';
-    const msg = buildDomainDerivationMessage(domain, cluster, opts.sessionIndex);
+    const trimmedPin = opts.sessionPin?.trim() || '';
+    const msg = trimmedPin
+      ? buildDomainDerivationMessage(domain, cluster, opts.sessionIndex)
+      : buildInstantUnlockMessage(domain, cluster, opts.sessionIndex);
     const sig = await opts.signMessage(msg);
-    const keypair = await deriveSessionKeypair(sig, opts.sessionPin, domain, opts.sessionIndex);
-    const vkBytes = await deriveViewingKeyBytes(
-      sig,
-      opts.sessionPin,
-      'audit-2026',
-      domain,
-      opts.sessionIndex,
-      cluster,
-    );
+    const keypair = trimmedPin
+      ? await deriveSessionKeypair(sig, trimmedPin, domain, opts.sessionIndex)
+      : await deriveInstantSessionKeypair(sig, domain, opts.sessionIndex);
+    const vkBytes = trimmedPin
+      ? await deriveViewingKeyBytes(sig, trimmedPin, 'audit-2026', domain, opts.sessionIndex, cluster)
+      : await deriveInstantViewingKeyBytes(sig, 'audit-2026', opts.sessionIndex, cluster);
 
     const sess: ActiveJanusVault = {
       index: opts.sessionIndex,
@@ -585,7 +646,10 @@ export function useSessionKey() {
     clearActiveSession,
     refreshVaultBalances,
     deriveAndActivate,
+    buildInstantUnlockMessage,
     buildDomainDerivationMessage,
+    deriveInstantSessionKeypair,
+    deriveInstantViewingKeyBytes,
     deriveSessionKeypair,
     deriveViewingKeyBytes,
     deriveViewingKeyFromEntropy,

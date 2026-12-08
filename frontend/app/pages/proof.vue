@@ -105,10 +105,15 @@ async function handleRunAudit() {
       auditSession.value.trim(),
       Number(maxHops.value),
     );
+    const rAddr = auditRoot.value.trim();
+    const sAddr = auditSession.value.trim();
+    sessionAudits.value = sessionAudits.value.filter(
+      (row) => !(row.rootWallet === rAddr && row.sessionWallet === sAddr),
+    );
     sessionAudits.value.unshift({
       id: Date.now(),
-      rootWallet: auditRoot.value.trim(),
-      sessionWallet: auditSession.value.trim(),
+      rootWallet: rAddr,
+      sessionWallet: sAddr,
       linked: Boolean(auditReport.value?.linked),
       grade: String(auditReport.value?.grade || ''),
     });
@@ -174,11 +179,14 @@ async function handleGenerateViewingEnvelope() {
       exitRecipient: recipient,
       venue: vkVenue.value,
       depositedUsdcMicro: shieldUsdcMicro + phoenixCrossMicro,
-      realizedPnlUsdcMicro: Math.round(unrealizedPnlUsd * 1_000_000),
+      realizedPnlUsdcMicro: 0,
+      unrealizedPnlUsdcMicro: Math.round(unrealizedPnlUsd * 1_000_000),
       feesPaidUsdcMicro: 0,
+      feesExcluded: true,
       netExitUsdcMicro: shieldUsdcMicro,
       associationSetRootHex: rootHex,
       txSignatures: Array.isArray(sigRes?.signatures) ? sigRes.signatures.slice(0, 10) : [],
+      accountingNote: 'Live Shield + Phoenix snapshot (unrealized MTM PnL; venue fees excluded)',
     });
     vkJsonInput.value = JSON.stringify(envelope, null, 2);
     toast.success('Viewing Key Created', 'Encrypted client-side with XChaCha20-Poly1305.');
@@ -245,12 +253,17 @@ async function handleAnchorReceiptOnChain() {
     const env = JSON.parse(vkJsonInput.value);
     const { ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction } = await import('@solana/web3.js');
     const nonce = BigInt(Date.now());
+    const venueIdMap: Record<typeof vkVenue.value, number> = {
+      phoenix_eternal: 1,
+      world: 2,
+      phoenix_and_world: 3,
+    };
     const { ix, receiptPda } = buildAnchorReceiptIx({
       sessionSigner: new PublicKey(activeSession.value.pubkey),
       nonce,
       commitmentHashHex: String(env.commitment_hash_hex || ''),
       associationSetRootHex: String(env.association_set_root_hex || ''),
-      venueId: 1,
+      venueId: venueIdMap[vkVenue.value] ?? 3,
       issuedAtUnix: typeof env.issued_at_unix === 'number' ? env.issued_at_unix : undefined,
     });
     if (demoMode.value) {
@@ -449,6 +462,15 @@ useHead({ title: 'Privacy Proof · Janus' });
           </div>
         </div>
 
+        <p class="corr-notice">
+          <MIcon name="info" :size="14" />
+          <span>
+            <strong>Timing &amp; Amount Hygiene:</strong> Grade {{ auditReport.grade }} proves zero on-chain address links across
+            all 6 graph vectors. To also prevent timing/amount pairing, keep <strong>Hold in Pool</strong> on (wait 15+ min across
+            incoming pool deposits) and use round amounts ($5, $10, $25, $50, $100).
+          </span>
+        </p>
+
         <div v-if="auditReport.evidence_chain?.length" class="evidence-list">
           <strong>Evidence</strong>
           <div v-for="(edge, idx) in auditReport.evidence_chain" :key="idx" class="evidence-item">
@@ -517,7 +539,7 @@ useHead({ title: 'Privacy Proof · Janus' });
           </button>
           <button type="button" class="mini-btn" :disabled="anchoring" @click="handleAnchorReceiptOnChain">
             <ShieldCheck :size="14" />
-            <span>{{ anchoring ? 'Anchoring…' : 'Anchor Receipt On-Chain (JANUSVK1)' }}</span>
+            <span>{{ anchoring ? 'Saving Proof…' : 'Save Proof On-Chain (JANUSVK1)' }}</span>
           </button>
         </div>
         <div v-if="anchorResult" class="anchor-out jn-well mono">
@@ -1069,5 +1091,18 @@ useHead({ title: 'Privacy Proof · Janus' });
   font-size: var(--jn-text-xs);
   color: var(--jn-text-muted);
   line-height: 1.5;
+}
+.corr-notice {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgb(139 92 246 / 0.08);
+  border: 1px solid rgb(139 92 246 / 0.22);
+  color: var(--jn-text-muted);
+  font-size: var(--jn-text-xs);
+  line-height: 1.45;
 }
 </style>

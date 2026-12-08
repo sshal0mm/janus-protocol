@@ -135,7 +135,12 @@ const ranked = computed(() =>
   onTrending.value ? interleaveWorldEvents([...feed.feedFor('trending').events].sort(byVolume), worldExtras.value) : [],
 );
 const isUpDown = (e: any) => /up or down/i.test(String(e.title || ''));
-const upDown = computed(() => feed.feedFor('upcoming').events.filter(isUpDown).slice(0, 4));
+const upDown = computed(() =>
+  feed
+    .feedFor('upcoming')
+    .events.filter((e) => isUpDown(e) && Number(e.volume_micro_usd || 0) > 0 && (e.markets || []).some(isTradable))
+    .slice(0, 4),
+);
 const games = computed(() =>
   feed
     .feedFor('sports')
@@ -154,7 +159,12 @@ function viewAll(key: string) {
 }
 
 // ---- Featured carousel ----
-const heroCandidates = computed(() => ranked.value.slice(0, 6));
+const heroCandidates = computed(() => {
+  const curated = ranked.value.filter(
+    (e) => !isUpDown(e) && Number(e.volume_micro_usd || 0) > 0 && (e.markets || []).some(isTradable),
+  );
+  return (curated.length >= 3 ? curated : ranked.value).slice(0, 6);
+});
 const heroIdx = ref(0);
 const hero = computed(() => heroCandidates.value[heroIdx.value % Math.max(1, heroCandidates.value.length)] ?? null);
 const heroOutcomes = computed(() => sortOutcomes(hero.value?.markets, hero.value?.category, hero.value?.title).filter(isTradable).slice(0, 4));

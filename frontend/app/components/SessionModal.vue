@@ -41,6 +41,7 @@ const { rootPubkey, signMessage, signRootTransaction } = useSolanaWallet();
 
 const tab = ref<'unlock' | 'fund' | 'withdraw'>('unlock');
 const pin = ref('');
+const usePinLock = ref(false);
 const showPin = ref(false);
 const busy = ref(false);
 const withdrawing = ref(false);
@@ -62,7 +63,7 @@ const fundStage = ref<string | null>(null);
 const pendingRootNotes = ref<PendingPrivacyNote[]>([]);
 const pendingShieldNotes = ref<PendingPrivacyNote[]>([]);
 
-const exitMode = ref<'direct' | 'privacy_cash'>('direct');
+const exitMode = ref<'direct' | 'privacy_cash'>('privacy_cash');
 const exitAutoDeliver = ref(false);
 const exitStage = ref<string | null>(null);
 const exitRecipient = ref('');
@@ -377,7 +378,36 @@ watch(exitMode, (m) => {
 const fmt = (n: unknown) => (typeof n === 'number' ? new Intl.NumberFormat('en-US').format(n) : '...');
 const usdcSet = computed(() => telemetry.value?.trees?.usdc?.next_index ?? null);
 const solSet = computed(() => telemetry.value?.trees?.sol?.next_index ?? null);
-const pinOk = computed(() => pin.value.length >= 6);
+const pinOk = computed(() => !usePinLock.value || pin.value.trim().length >= 6);
+const nowUnix = () => Math.floor(Date.now() / 1000);
+const isPresetFund = computed(() => FUND_PRESETS.some((p) => Math.abs(Number(fundUsd.value || 0) - p) < 1e-6));
+const isPresetExit = computed(() => FUND_PRESETS.some((p) => Math.abs(Number(exitAmount.value || 0) - p) < 1e-6));
+const fundCorrelationTip = computed(() => {
+  const shortDwell = pendingRootNotes.value.some((n) => n.createdAtUnix && nowUnix() - n.createdAtUnix < 900);
+  if (fundAutoDeliver.value) {
+    return 'Privacy tip: Delivering immediately pairs deposit & payout times on-chain. Wait 15+ min in the pool for stronger privacy.';
+  }
+  if (fundUsd.value && !isPresetFund.value) {
+    return 'Privacy tip: Choosing a round preset ($5, $10, $25, $50, $100) helps your deposit blend in with other traders.';
+  }
+  if (shortDwell) {
+    return 'Privacy tip: A pending deposit is under 15 min old. Waiting a bit longer lets other traders deposit after you.';
+  }
+  return null;
+});
+const exitCorrelationTip = computed(() => {
+  const shortDwell = pendingShieldNotes.value.some((n) => n.createdAtUnix && nowUnix() - n.createdAtUnix < 900);
+  if (exitAutoDeliver.value) {
+    return 'Privacy tip: Delivering right away links exit timing closely to the pool deposit. Queue in pool (15+ min) for better separation.';
+  }
+  if (exitAmount.value && !isPresetExit.value) {
+    return 'Privacy tip: Using a round bucket ($5, $10, $25, $50, $100) makes cash-out amounts harder to pair.';
+  }
+  if (shortDwell) {
+    return 'Privacy tip: Your queued cash-out is under 15 min old. Waiting a few minutes lets more pool traffic accumulate.';
+  }
+  return null;
+});
 
 const maxExitAmount = computed(() => {
   if (!vaultBalances.value) return 0;
@@ -398,14 +428,18 @@ async function unlock() {
     emit('open-connect');
     return;
   }
-  if (!pinOk.value) {
+  if (usePinLock.value && pin.value.trim().length < 6) {
     errorMsg.value = 'Your PIN needs at least 6 characters.';
     return;
   }
   busy.value = true;
   try {
     await api.screenWallet(rootPubkey.value);
-    await deriveAndActivate({ signMessage, sessionPin: pin.value, sessionIndex: 0 });
+    await deriveAndActivate({
+      signMessage,
+      ...(usePinLock.value ? { sessionPin: pin.value } : {}),
+      sessionIndex: 0,
+    });
     if (rootPubkey.value) markShield(rootPubkey.value);
     pin.value = '';
     await refreshVaultBalances(api.getWalletBalances);
@@ -908,27 +942,27 @@ async function pullFromPhoenix() {
 </script>
 
 <template>
-  <UiModal :open="open" title="Your Shield" size="md" @close="emit('close')">
+  <UiModal :open="open" title="Private Wallet" size="md" @close="emit('close')">
     <template #icon>
       <MIcon :name="activeSession ? 'shield_lock' : 'lock'" :size="20" :fill="!!activeSession" class="ttl-icon" />
     </template>
 
-    <nav class="tabs" aria-label="Shield">
-      <button type="button" :class="{ on: tab === 'unlock' }" @click="tab = 'unlock'">{{ activeSession ? 'Shield' : 'Unlock' }}</button>
+    <nav class="tabs" aria-label="Private Wallet">
+      <button type="button" :class="{ on: tab === 'unlock' }" @click="tab = 'unlock'">{{ activeSession ? 'Wallet' : 'Unlock' }}</button>
       <button type="button" :class="{ on: tab === 'fund' }" @click="tab = 'fund'">Add Funds</button>
-      <button type="button" :class="{ on: tab === 'withdraw' }" @click="tab = 'withdraw'">Withdraw</button>
+      <button type="button" :class="{ on: tab === 'withdraw' }" @click="tab = 'withdraw'">Cash Out</button>
     </nav>
 
     <!-- Unlock / status -->
     <section v-if="tab === 'unlock'" class="pane">
       <template v-if="!activeSession">
-        <p class="lead">Enter your PIN and approve once in your wallet. Same wallet and PIN, same Shield, every time.</p>
-        <form class="pin-row" @submit.prevent="unlock">
+        <p class="lead">Approve once in your wallet to open your private trading wallet. Same wallet always recovers the same address.</p>
+        <form v-if="usePinLock" class="pin-row" @submit.prevent="unlock">
           <input
             v-model="pin"
             :type="showPin ? 'text' : 'password'"
             class="pin"
-            placeholder="PIN (6+ characters)"
+            placeholder="Optional PIN (6+ characters)"
             autocomplete="off"
             autofocus
           />
@@ -937,9 +971,12 @@ async function pullFromPhoenix() {
           </button>
         </form>
         <button type="button" class="btn-primary cta" :disabled="busy || (!!rootPubkey && !pinOk)" @click="unlock">
-          {{ !rootPubkey ? 'Connect Wallet' : busy ? 'Unlocking…' : 'Unlock Shield' }}
+          {{ !rootPubkey ? 'Connect Wallet' : busy ? 'Approve in Your Wallet…' : 'Unlock Private Wallet' }}
         </button>
-        <p class="fine"><MIcon name="encrypted" :size="14" /> Your PIN never leaves this device. Forget it and the Shield can't be opened.</p>
+        <button type="button" class="linkish pin-opt-link" @click="usePinLock = !usePinLock">
+          {{ usePinLock ? 'Skip PIN (1-click unlock)' : 'Use optional PIN lock (extra 2FA)' }}
+        </button>
+        <p class="fine"><MIcon name="encrypted" :size="14" /> Your keys stay strictly on this device. Zero wallet pop-ups while you trade.</p>
       </template>
 
       <template v-else>
@@ -1011,16 +1048,16 @@ async function pullFromPhoenix() {
     <!-- Add Funds -->
     <section v-else-if="tab === 'fund'" class="pane">
       <p class="lead">
-        Move USDC into your Shield through the <PrivacyCashMark :size="16" with-name /> zero-knowledge pool right here in Janus.
+        Add USDC privately through <PrivacyCashMark :size="16" with-name />. Nobody watching your main wallet can trace it here.
       </p>
 
       <div v-for="note in pendingRootNotes" :key="note.commitment" class="phx-box note-card">
         <div class="phx-copy">
-          <strong>${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }} USDC waiting in Privacy Cash pool</strong>
-          <span>Leaf #{{ note.index.toLocaleString() }} · ready to withdraw to Shield with 0 trace. Export a JSON backup before clearing browser storage.</span>
+          <strong>${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }} USDC ready to deliver</strong>
+          <span>Holding in pool for privacy · Save an encrypted backup before clearing browser storage.</span>
         </div>
         <button type="button" class="btn-primary phx-btn" :disabled="fundBusy" @click="deliverPendingNote(note)">
-          {{ fundBusy ? 'Delivering…' : 'Deliver to Shield' }}
+          {{ fundBusy ? 'Delivering…' : 'Deliver to Wallet' }}
         </button>
       </div>
 
@@ -1067,8 +1104,12 @@ async function pullFromPhoenix() {
 
       <label class="mode-toggle">
         <input v-model="fundAutoDeliver" type="checkbox" />
-        <span>Auto-deliver immediately (faster, but back-to-back deposit/withdraw timing can aid heuristic correlation)</span>
+        <span>Deliver right away (faster, 1 step)</span>
       </label>
+
+      <p v-if="fundCorrelationTip" class="privacy-warn">
+        <MIcon name="info" :size="14" /> {{ fundCorrelationTip }}
+      </p>
 
       <p v-if="fundStage" class="ok"><MIcon name="hourglass_top" :size="15" /> {{ fundStage }}</p>
       <p class="tip">
@@ -1108,19 +1149,19 @@ async function pullFromPhoenix() {
       <div v-if="activeSession && phoenixCrossUsd >= 1" class="phx-box">
         <div class="phx-copy">
           <strong>${{ phoenixCrossUsd.toFixed(2) }} USDC on Phoenix</strong>
-          <span>Move Phoenix balance back to your Shield (instant Ember unwrap, ~0.19% fee).</span>
+          <span>Move Phoenix balance back to your private wallet (~0.19% instant fee).</span>
         </div>
         <button type="button" class="soft phx-btn" :disabled="phoenixBusy" @click="pullFromPhoenix">
-          {{ phoenixBusy ? 'Withdrawing…' : 'Move to Shield' }}
+          {{ phoenixBusy ? 'Moving…' : 'Move to Wallet' }}
         </button>
       </div>
 
-      <div class="mode-pills" role="group" aria-label="Withdrawal route">
-        <button type="button" :class="{ on: exitMode === 'direct' }" @click="exitMode = 'direct'">
-          Fresh Address
-        </button>
+      <div class="mode-pills" role="group" aria-label="Cash out route">
         <button type="button" :class="{ on: exitMode === 'privacy_cash' }" @click="exitMode = 'privacy_cash'">
-          Private via Privacy Cash
+          Private Cash Out
+        </button>
+        <button type="button" :class="{ on: exitMode === 'direct' }" @click="exitMode = 'direct'">
+          Send to Fresh Wallet
         </button>
       </div>
 
@@ -1172,13 +1213,13 @@ async function pullFromPhoenix() {
 
       <template v-else>
         <p class="lead">
-          Exit Shield USDC through the <PrivacyCashMark :size="16" with-name /> ZK pool to any address (even your Main Wallet) with 0 on-chain link.
+          Cash out USDC privately through <PrivacyCashMark :size="16" with-name /> to any wallet (even your main wallet) with zero on-chain trail.
         </p>
-        <input v-model="exitRecipient" type="text" class="pin mono" placeholder="Fresh destination Solana address (recommended)" />
+        <input v-model="exitRecipient" type="text" class="pin mono" placeholder="Destination Solana address" />
         <div v-for="note in pendingShieldNotes" :key="note.commitment" class="phx-box note-card">
           <div class="phx-copy">
-            <strong>${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }} USDC Shield exit queued in pool</strong>
-            <span>Leaf #{{ note.index.toLocaleString() }} · resume payout to destination above.</span>
+            <strong>${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }} USDC cash-out ready</strong>
+            <span>Holding in pool for privacy · Click below to send to the destination above.</span>
           </div>
           <button
             type="button"
@@ -1186,7 +1227,7 @@ async function pullFromPhoenix() {
             :disabled="withdrawing || !exitRecipient.trim()"
             @click="deliverPendingShieldNote(note)"
           >
-            {{ withdrawing ? 'Finishing…' : 'Finish Private Payout' }}
+            {{ withdrawing ? 'Finishing…' : 'Finish Cash Out' }}
           </button>
         </div>
         <div v-if="pendingShieldNotes.length || pendingRootNotes.length || activeSession" class="backup-bar">
@@ -1226,17 +1267,20 @@ async function pullFromPhoenix() {
           </div>
           <label class="mode-toggle">
             <input v-model="exitAutoDeliver" type="checkbox" />
-            <span>Auto-deliver immediately (faster, but back-to-back deposit/withdraw timing can aid heuristic correlation)</span>
+            <span>Deliver right away (faster, 1 step)</span>
           </label>
+          <p v-if="exitCorrelationTip" class="privacy-warn">
+            <MIcon name="info" :size="14" /> {{ exitCorrelationTip }}
+          </p>
           <p v-if="exitStage" class="ok"><MIcon name="hourglass_top" :size="15" /> {{ exitStage }}</p>
-          <p class="fine">Relayer fee: 0.35% + ~$0.38 USDC · zero main-wallet signature required.</p>
+          <p class="fine">Pool fee: 0.35% + ~$0.38 USDC · zero main-wallet signature required.</p>
           <button
             type="button"
             class="btn-primary cta"
             :disabled="withdrawing || !exitAmount || exitAmount < 2.5 || (exitAutoDeliver && !exitRecipient.trim())"
             @click="executePrivateCashOut"
           >
-            {{ withdrawing ? 'Exiting Privately…' : exitAutoDeliver ? 'Private Exit via Pool' : 'Queue Exit in Pool' }}
+            {{ withdrawing ? 'Cashing Out…' : exitAutoDeliver ? 'Cash Out Privately' : 'Start Private Cash Out' }}
           </button>
         </div>
         <p v-else class="fine">
@@ -1690,5 +1734,22 @@ async function pullFromPhoenix() {
   padding: 5px 10px;
   border-radius: 8px;
   font-size: 11.5px;
+}
+.pin-opt-link {
+  align-self: center;
+  font-size: 12.5px;
+}
+.privacy-warn {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgb(251 191 36 / 0.1);
+  border: 1px solid rgb(251 191 36 / 0.25);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.4;
 }
 </style>

@@ -301,8 +301,8 @@ const duration = computed(() => `${Math.max(30, items.value.length * 3.5)}s`);
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0px, transparent 10px, #000 52px, #000 calc(100% - 40px), transparent);
-  mask-image: linear-gradient(90deg, transparent 0px, transparent 10px, #000 52px, #000 calc(100% - 40px), transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0px, #000 44px, #000 calc(100% - 56px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0px, #000 44px, #000 calc(100% - 56px), transparent 100%);
   display: flex;
   align-items: center;
 }

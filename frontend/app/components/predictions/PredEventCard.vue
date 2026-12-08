@@ -77,7 +77,7 @@ const more = computed(() => Math.max(0, (props.event.market_count ?? props.event
       <span class="mono">{{ compactUsdFromMicro(event.volume_micro_usd) }} Vol</span>
       <span class="mk-dot">·</span>
       <span :class="{ 'mk-inplay': event.is_live }">{{ closesLabel(effectiveCloseUnix(event), event.is_live) }}</span>
-      <VenueLogo :venue="event.venue" :size="22" class="mk-venue" />
+      <VenueLogo :venue="event.venue" :size="15" with-name class="mk-venue" />
     </footer>
   </article>
 </template>

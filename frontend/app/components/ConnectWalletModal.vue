@@ -20,7 +20,7 @@ async function onStartJudgeDemo() {
   demoStarting.value = true;
   try {
     const pk = await startJudgeDemo();
-    toast.success('Judge Demo Active ($0 · Simulated)', 'Real browser Shield + live books. 16 mainnet proofs live in /proof.');
+    toast.success('Instant Demo Active ($0 · Simulated)', 'Private wallet + live Phoenix & World books. 19 mainnet proofs live in /proof.');
     emit('connected', pk);
     emit('close');
   } finally {
@@ -175,12 +175,12 @@ async function onSelectWallet(w: WalletOption) {
     <div class="or"><span>or try with $0</span></div>
     <button type="button" class="demo-btn" :disabled="connecting || demoStarting" @click="onStartJudgeDemo">
       <Play :size="14" />
-      <span>Try Judge Demo ($0 · Simulated)</span>
+      <span>Try Instant Demo ($0 · No Wallet)</span>
       <Loader2 v-if="demoStarting" :size="14" class="jn-spin text-purple" />
     </button>
 
     <p class="text-dim text-xs foot-note">
-      You sign once to unlock your Shield on this device, and Janus never moves funds without it.
+      115 Phoenix perps + World markets · Live mainnet exit guard · Instant privacy check. Approve once to unlock your private wallet.
     </p>
   </UiModal>
 </template>

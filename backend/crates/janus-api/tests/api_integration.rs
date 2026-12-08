@@ -379,10 +379,13 @@ async fn api_health_compliance_oracle_circuit_breaker_audit_and_viewing_key_work
         venue: "jupiter_perps".into(),
         deposited_usdc: MicroUsd(50_000_000),
         realized_pnl_usdc: SignedMicroUsd(5_000_000),
+        unrealized_pnl_usdc: Some(SignedMicroUsd(0)),
         fees_paid_usdc: MicroUsd(350_000),
+        fees_excluded: false,
         net_exit_usdc: MicroUsd(54_650_000),
         association_set_root_hex: "0b".repeat(32),
         tx_signatures: vec!["5sig".into()],
+        accounting_note: None,
         issued_at_unix: now,
     };
     let env = encrypt_and_attest(&payload, scope, &vk, &signer).unwrap();
@@ -539,6 +542,7 @@ async fn shield_gas_swap_validates_inputs_and_requires_jupiter_key() {
     wire_tx.extend_from_slice(&ofac_bytes);
 
     let exec_ofac_resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -557,4 +561,78 @@ async fn shield_gas_swap_validates_inputs_and_requires_jupiter_key() {
     assert_eq!(exec_ofac_resp.status(), StatusCode::FORBIDDEN);
     let exec_ofac_json = read_body_json(exec_ofac_resp).await;
     assert_eq!(exec_ofac_json["error"], "ofac_sanctioned");
+
+    // POST /api/privacy/relay/withdraw screens recipientAta against OFAC even when recipient is clean
+    let withdraw_ofac_ata = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/privacy/relay/withdraw")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "is_spl": true,
+                        "payload": {
+                            "recipient": "HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX",
+                            "recipientAta": EMBEDDED_OFAC_SOL_ADDRESSES[0]
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(withdraw_ofac_ata.status(), StatusCode::FORBIDDEN);
+    let withdraw_ofac_json = read_body_json(withdraw_ofac_ata).await;
+    assert_eq!(withdraw_ofac_json["error"], "ofac_sanctioned");
+
+    // POST /api/privacy/relay/withdraw rejects mismatched canonical ATA for clean recipient
+    let withdraw_bad_ata = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/privacy/relay/withdraw")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "is_spl": true,
+                        "payload": {
+                            "recipient": "HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX",
+                            "recipientAta": "JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(withdraw_bad_ata.status(), StatusCode::BAD_REQUEST);
+    let withdraw_bad_json = read_body_json(withdraw_bad_ata).await;
+    assert_eq!(withdraw_bad_json["error"], "invalid_recipient_ata");
+
+    // POST /api/phoenix/register/send screens all static transaction accounts even when authority is clean
+    let reg_ofac_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/phoenix/register/send")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "authority": "HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX",
+                        "transaction": base64::engine::general_purpose::STANDARD.encode(&wire_tx)
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_ofac_resp.status(), StatusCode::FORBIDDEN);
+    let reg_ofac_json = read_body_json(reg_ofac_resp).await;
+    assert_eq!(reg_ofac_json["error"], "ofac_sanctioned");
 }
