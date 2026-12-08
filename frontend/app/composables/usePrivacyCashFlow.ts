@@ -349,41 +349,6 @@ export function readPendingPrivacyNotes(ownerPubkey: string): PendingPrivacyNote
   }
 }
 
-function writePendingPrivacyNotes(ownerPubkey: string, notes: PendingPrivacyNote[]): void {
-  if (typeof window === 'undefined' || !window.localStorage || !ownerPubkey) return;
-  try {
-    if (!notes.length) {
-      window.localStorage.removeItem(pendingNoteStorageKey(ownerPubkey));
-    } else {
-      window.localStorage.setItem(pendingNoteStorageKey(ownerPubkey), JSON.stringify(notes));
-    }
-  } catch {
-    // Ignore storage quota issues.
-  }
-}
-
-export function addPendingPrivacyNote(note: PendingPrivacyNote): void {
-  const existing = readPendingPrivacyNotes(note.ownerPubkey).filter((n) => n.commitment !== note.commitment);
-  writePendingPrivacyNotes(note.ownerPubkey, [note, ...existing]);
-}
-
-export function removePendingPrivacyNote(ownerPubkey: string, commitment: string): void {
-  const remaining = readPendingPrivacyNotes(ownerPubkey).filter((n) => n.commitment !== commitment);
-  writePendingPrivacyNotes(ownerPubkey, remaining);
-}
-
-export function readPendingPrivacyNote(ownerPubkey: string): PendingPrivacyNote | null {
-  return readPendingPrivacyNotes(ownerPubkey)[0] ?? null;
-}
-
-export function savePendingPrivacyNote(note: PendingPrivacyNote | null, ownerPubkey: string): void {
-  if (!note) {
-    writePendingPrivacyNotes(ownerPubkey, []);
-  } else {
-    addPendingPrivacyNote(note);
-  }
-}
-
 export function encryptedNoteStorageKey(ownerPubkey: string): string {
   return `janus:pc_pending_note:v3:${ownerPubkey}`;
 }
@@ -521,7 +486,7 @@ export async function depositUsdcToPrivacyCash(opts: {
   signMessage: (msg: Uint8Array) => Promise<Uint8Array>;
   signTransaction: (txBase64: string) => Promise<string>;
   api: PrivacyCashApiClient;
-  viewingKeyBytes?: Uint8Array;
+  viewingKeyBytes: Uint8Array;
   noteScope?: 'root' | 'shield';
   onStage?: (stage: string) => void;
 }): Promise<{ note: PendingPrivacyNote; keys: PrivacyCashKeys; signature: string; indexingPending: boolean }> {
@@ -693,11 +658,7 @@ export async function depositUsdcToPrivacyCash(opts: {
     depositSignature: sig,
     createdAtUnix: Math.floor(Date.now() / 1000),
   };
-  if (opts.viewingKeyBytes) {
-    await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
-  } else {
-    addPendingPrivacyNote(note);
-  }
+  await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
 
   const indexed = await waitForIndexed(opts.api, encryptedHex, opts.onStage);
   if (indexed && opts.api.postPrivacyUtxosIndices) {
@@ -706,11 +667,7 @@ export async function depositUsdcToPrivacyCash(opts: {
       const liveIdx = idxRes?.indices?.[0];
       if (typeof liveIdx === 'number' && Number.isFinite(liveIdx) && liveIdx >= 0) {
         note.index = liveIdx;
-        if (opts.viewingKeyBytes) {
-          await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
-        } else {
-          addPendingPrivacyNote(note);
-        }
+        await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
       }
     } catch {
       // Index will still be re-resolved before withdrawal.
@@ -745,7 +702,7 @@ export async function withdrawNoteFromPrivacyCash(opts: {
   keys: PrivacyCashKeys;
   recipientPubkey: string;
   api: PrivacyCashApiClient;
-  viewingKeyBytes?: Uint8Array;
+  viewingKeyBytes: Uint8Array;
   noteScope?: 'root' | 'shield';
   onStage?: (stage: string) => void;
 }): Promise<{ signature: string; netUsdc: number; feeUsdc: number }> {
@@ -883,15 +840,15 @@ export async function withdrawNoteFromPrivacyCash(opts: {
     feeRecipientTokenAccount: feeRecipientAta.toBase58(),
   });
 
-  if (opts.viewingKeyBytes) {
-    await removePendingPrivacyNoteEncrypted(
-      opts.note.ownerPubkey,
-      opts.note.commitment,
-      opts.viewingKeyBytes,
-      opts.noteScope ?? 'root',
-    );
+  await removePendingPrivacyNoteEncrypted(
+    opts.note.ownerPubkey,
+    opts.note.commitment,
+    opts.viewingKeyBytes,
+    opts.noteScope ?? 'root',
+  );
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.removeItem(pendingNoteStorageKey(opts.note.ownerPubkey));
   }
-  removePendingPrivacyNote(opts.note.ownerPubkey, opts.note.commitment);
   return {
     signature: String(relayRes?.signature || ''),
     netUsdc: netMicro / 1_000_000,
@@ -904,7 +861,7 @@ export async function depositShieldToPrivacyCash(opts: {
   amountUsdc: number;
   shieldKeypair: Keypair;
   api: PrivacyCashApiClient;
-  viewingKeyBytes?: Uint8Array;
+  viewingKeyBytes: Uint8Array;
   onStage?: (stage: string) => void;
 }): Promise<{ note: PendingPrivacyNote; keys: PrivacyCashKeys; signature: string; indexingPending: boolean }> {
   const shieldPubkey = opts.shieldKeypair.publicKey.toBase58();
@@ -934,7 +891,7 @@ export async function privateCashOutFromShield(opts: {
   shieldKeypair: Keypair;
   recipientPubkey: string;
   api: PrivacyCashApiClient;
-  viewingKeyBytes?: Uint8Array;
+  viewingKeyBytes: Uint8Array;
   onStage?: (stage: string) => void;
 }): Promise<{ depositSig: string; withdrawSig: string; netUsdc: number; feeUsdc: number }> {
   const { note, keys, signature: depositSig } = await depositShieldToPrivacyCash({

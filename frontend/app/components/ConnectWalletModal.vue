@@ -180,7 +180,7 @@ async function onSelectWallet(w: WalletOption) {
     </button>
 
     <p class="text-dim text-xs foot-note">
-      115 Phoenix perps + World markets · Live mainnet exit guard · Instant privacy check. Approve once to unlock your private wallet.
+      115 Phoenix perps + World markets · Live mainnet exit guard · Instant privacy check. Your PIN + wallet approval keep keys strictly on this device.
     </p>
   </UiModal>
 </template>

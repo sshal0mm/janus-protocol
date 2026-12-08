@@ -202,25 +202,6 @@ function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
 }
 
 /**
- * Builds an explicit domain- and cluster-bound message for 1-click private wallet unlock (no PIN).
- */
-export function buildInstantUnlockMessage(
-  domain: string,
-  cluster: string,
-  sessionIndex: number,
-): Uint8Array {
-  const cleanDomain = domain.trim().toLowerCase();
-  const payload = [
-    'Janus Private Wallet Unlock v2',
-    `Domain: ${cleanDomain}`,
-    `Cluster: ${cluster.trim()}`,
-    `Vault Index: ${sessionIndex}`,
-    'Approve once to unlock your private trading wallet on this device.',
-  ].join('\n');
-  return enc(payload);
-}
-
-/**
  * Builds an explicit domain- and cluster-bound message for 2-factor Janus Shield derivation.
  */
 export function buildDomainDerivationMessage(
@@ -237,6 +218,38 @@ export function buildDomainDerivationMessage(
     'Security: Requires BOTH your wallet signature AND your Session PIN to recover.',
   ].join('\n');
   return enc(payload);
+}
+
+const COMMON_PINS = new Set([
+  '000000', '111111', '112233', '121212', '123123', '123321', '123456', '1234567', '12345678',
+  '123456789', '1234567890', '131313', '159753', '654321', '666666', '696969', '777777', '888888',
+  '987654', '999999', '010101', '101010', '147258', '147852', '258369', '369258', '963852',
+  '789456', '456789', '520520', '112358', 'abc123', 'abcdef', 'qwerty', 'qwertz',
+  'azerty', 'asdfgh', 'zxcvbn', 'qazwsx', '1q2w3e', '1qaz2wsx', 'iloveyou', 'monkey', 'dragon',
+  'letmein', 'master', 'shadow', 'sunshine', 'princess', 'football', 'baseball', 'welcome',
+  'password', 'password1', 'passw0rd', 'solana', 'phantom', 'janus', 'janus1', 'janus123',
+]);
+
+/**
+ * Returns why a newly chosen PIN is too easy to guess, or null if it is acceptable.
+ * Only used when a PIN is first chosen: existing PINs keep working so funded wallets stay unlockable.
+ */
+export function weakPinReason(sessionPin: string): string | null {
+  const p = sessionPin.trim().toLowerCase();
+  if (p.length < 6) return 'Choose a PIN of at least 6 characters.';
+  if (COMMON_PINS.has(p)) return 'That PIN is one of the most common ones. Choose a less obvious PIN.';
+  if (/^(.)\1+$/.test(p)) return 'Avoid repeating one character. Choose a less obvious PIN.';
+  const codes = [...p].map((c) => c.charCodeAt(0));
+  const step = codes[1]! - codes[0]!;
+  if ((step === 1 || step === -1) && codes.every((c, i) => i === 0 || c - codes[i - 1]! === step)) {
+    return 'Avoid straight sequences like 123456 or abcdef. Choose a less obvious PIN.';
+  }
+  for (let period = 1; period <= 3; period++) {
+    if (p.length % period === 0 && p === p.slice(0, period).repeat(p.length / period)) {
+      return 'Avoid short repeating patterns like 121212. Choose a less obvious PIN.';
+    }
+  }
+  return null;
 }
 
 async function stretchPinWithPbkdf2(
@@ -288,40 +301,6 @@ async function hkdfExpand32(ikm: Uint8Array, saltStr: string, infoStr: string): 
     256,
   );
   return new Uint8Array(bits);
-}
-
-/**
- * 1-Click instant private wallet keypair derivation (zero PIN friction, domain- and cluster-bound).
- */
-export async function deriveInstantSessionKeypair(
-  signatureBytes: Uint8Array,
-  domain: string,
-  sessionIndex: number,
-): Promise<Keypair> {
-  if (signatureBytes.length < 32) {
-    throw new Error('Expected Ed25519 signature of at least 32 bytes');
-  }
-  const seed = await hkdfExpand32(
-    signatureBytes,
-    'janus:v2:instant-shield-salt',
-    `janus:v2:instant-ed25519:${domain.trim().toLowerCase()}:${sessionIndex}`,
-  );
-  return Keypair.fromSeed(seed);
-}
-
-/**
- * 1-Click instant domain-separated Viewing Key derivation (mathematically separate from spend seed).
- */
-export async function deriveInstantViewingKeyBytes(
-  signatureBytes: Uint8Array,
-  scopeId: string,
-  sessionIndex = 0,
-  cluster = 'mainnet-beta',
-): Promise<Uint8Array> {
-  if (signatureBytes.length < 32) {
-    throw new Error('Expected Ed25519 signature of at least 32 bytes');
-  }
-  return deriveViewingKeyFromEntropy(signatureBytes, cluster, sessionIndex, scopeId);
 }
 
 /**
@@ -604,7 +583,7 @@ export function useSessionKey() {
 
   async function deriveAndActivate(opts: {
     signMessage: (msg: Uint8Array) => Promise<Uint8Array>;
-    sessionPin?: string;
+    sessionPin: string;
     sessionIndex: number;
     domain?: string;
     cluster?: string;
@@ -613,17 +592,17 @@ export function useSessionKey() {
       opts.domain ||
       (typeof window !== 'undefined' ? window.location.host || 'localhost' : 'localhost');
     const cluster = opts.cluster || 'mainnet-beta';
-    const trimmedPin = opts.sessionPin?.trim() || '';
-    const msg = trimmedPin
-      ? buildDomainDerivationMessage(domain, cluster, opts.sessionIndex)
-      : buildInstantUnlockMessage(domain, cluster, opts.sessionIndex);
+    const msg = buildDomainDerivationMessage(domain, cluster, opts.sessionIndex);
     const sig = await opts.signMessage(msg);
-    const keypair = trimmedPin
-      ? await deriveSessionKeypair(sig, trimmedPin, domain, opts.sessionIndex)
-      : await deriveInstantSessionKeypair(sig, domain, opts.sessionIndex);
-    const vkBytes = trimmedPin
-      ? await deriveViewingKeyBytes(sig, trimmedPin, 'audit-2026', domain, opts.sessionIndex, cluster)
-      : await deriveInstantViewingKeyBytes(sig, 'audit-2026', opts.sessionIndex, cluster);
+    const keypair = await deriveSessionKeypair(sig, opts.sessionPin, domain, opts.sessionIndex);
+    const vkBytes = await deriveViewingKeyBytes(
+      sig,
+      opts.sessionPin,
+      'audit-2026',
+      domain,
+      opts.sessionIndex,
+      cluster,
+    );
 
     const sess: ActiveJanusVault = {
       index: opts.sessionIndex,
@@ -646,10 +625,7 @@ export function useSessionKey() {
     clearActiveSession,
     refreshVaultBalances,
     deriveAndActivate,
-    buildInstantUnlockMessage,
     buildDomainDerivationMessage,
-    deriveInstantSessionKeypair,
-    deriveInstantViewingKeyBytes,
     deriveSessionKeypair,
     deriveViewingKeyBytes,
     deriveViewingKeyFromEntropy,

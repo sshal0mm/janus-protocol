@@ -16,7 +16,7 @@ import { useJanusApi } from '../composables/useJanusApi';
 import { log } from '../composables/useLog';
 import { eventPath } from '../composables/useNavIntent';
 import { usePendingOrders } from '../composables/usePredictionMarkets';
-import { formatMicroUsd, useSessionKey } from '../composables/useSessionKey';
+import { formatMicroUsd, useSessionKey, weakPinReason } from '../composables/useSessionKey';
 import { useSolanaWallet } from '../composables/useSolanaWallet';
 import { useJudgeDemo } from '../composables/useJudgeDemo';
 import OutcomeName from './predictions/OutcomeName.vue';
@@ -44,7 +44,6 @@ watch(
 
 const pin = ref('');
 const pin2 = ref('');
-const usePinLock = ref(false);
 const shieldMarked = ref(false);
 /** First Shield for this wallet on this device: choose and confirm a PIN instead of entering one. */
 const isNew = computed(() => !!rootPubkey.value && !shieldMarked.value && !hasShield(rootPubkey.value));
@@ -58,25 +57,24 @@ const posLoading = ref(false);
 async function unlock() {
   if (unlocking.value) return;
   unlockErr.value = null;
-  if (usePinLock.value) {
-    if (pin.value.trim().length < 6) {
-      unlockErr.value = isNew.value ? 'Choose a PIN of at least 6 characters.' : 'Your PIN is at least 6 characters.';
-      return;
-    }
-    if (isNew.value && pin.value !== pin2.value) {
-      unlockErr.value = "The two PINs don't match.";
-      return;
-    }
+  if (pin.value.trim().length < 6) {
+    unlockErr.value = isNew.value ? 'Choose a PIN of at least 6 characters.' : 'Your PIN is at least 6 characters.';
+    return;
+  }
+  const weak = isNew.value ? weakPinReason(pin.value) : null;
+  if (weak) {
+    unlockErr.value = weak;
+    return;
+  }
+  if (isNew.value && pin.value !== pin2.value) {
+    unlockErr.value = "The two PINs don't match.";
+    return;
   }
   unlocking.value = true;
   try {
     await api.screenWallet(rootPubkey.value!);
-    // One wallet approval opens your private trading wallet on this device.
-    await deriveAndActivate({
-      signMessage,
-      ...(usePinLock.value ? { sessionPin: pin.value } : {}),
-      sessionIndex: 0,
-    });
+    // One wallet approval + your PIN unlock the exact same Private Wallet on any device.
+    await deriveAndActivate({ signMessage, sessionPin: pin.value, sessionIndex: 0 });
     markShield(rootPubkey.value!);
     shieldMarked.value = true;
     pin.value = '';
@@ -224,47 +222,42 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           </div>
         </section>
 
-        <!-- Locked: 1-click unlock (optional PIN) -->
+        <!-- Locked: compulsory 2FA PIN + wallet approval -->
         <section v-else class="hero locked">
           <span class="lock-orb"><MIcon name="lock" :size="22" fill /></span>
           <strong class="lk-title">{{ isNew ? 'Create Private Wallet' : 'Unlock Private Wallet' }}</strong>
-          <span class="lk-sub">One approval opens your private trading wallet on this device. Zero pop-ups per trade.</span>
+          <span class="lk-sub">{{ isNew ? 'Pick a 6+ character PIN and approve once in your wallet. Both are needed so a phished signature alone can never open your wallet.' : 'Enter your PIN and approve once to unlock your private trading wallet.' }}</span>
           <form class="unlock" @submit.prevent="unlock">
-            <template v-if="usePinLock">
-              <div class="pin-wrap">
-                <input
-                  id="pin"
-                  ref="pinEl"
-                  v-model="pin"
-                  :type="showPin ? 'text' : 'password'"
-                  :autocomplete="isNew ? 'new-password' : 'current-password'"
-                  :placeholder="isNew ? 'Choose a PIN (6+ characters)' : 'PIN (6+ characters)'"
-                  aria-label="PIN"
-                  :disabled="unlocking"
-                />
-                <button type="button" class="eye" tabindex="-1" :aria-label="showPin ? 'Hide PIN' : 'Show PIN'" @click="showPin = !showPin">
-                  <MIcon :name="showPin ? 'visibility_off' : 'key'" :size="17" />
-                </button>
-              </div>
-              <div v-if="isNew" class="pin-wrap">
-                <input
-                  v-model="pin2"
-                  :type="showPin ? 'text' : 'password'"
-                  autocomplete="new-password"
-                  placeholder="Confirm PIN"
-                  aria-label="Confirm PIN"
-                  :disabled="unlocking"
-                />
-              </div>
-            </template>
+            <div class="pin-wrap">
+              <input
+                id="pin"
+                ref="pinEl"
+                v-model="pin"
+                :type="showPin ? 'text' : 'password'"
+                :autocomplete="isNew ? 'new-password' : 'current-password'"
+                :placeholder="isNew ? 'Choose a PIN (6+ characters)' : 'PIN (6+ characters)'"
+                aria-label="PIN"
+                :disabled="unlocking"
+              />
+              <button type="button" class="eye" tabindex="-1" :aria-label="showPin ? 'Hide PIN' : 'Show PIN'" @click="showPin = !showPin">
+                <MIcon :name="showPin ? 'visibility_off' : 'key'" :size="17" />
+              </button>
+            </div>
+            <div v-if="isNew" class="pin-wrap">
+              <input
+                v-model="pin2"
+                :type="showPin ? 'text' : 'password'"
+                autocomplete="new-password"
+                placeholder="Confirm PIN"
+                aria-label="Confirm PIN"
+                :disabled="unlocking"
+              />
+            </div>
             <button type="submit" class="btn-primary act" :disabled="unlocking">
               {{ unlocking ? 'Approve in Your Wallet…' : isNew ? 'Create Private Wallet' : 'Unlock Private Wallet' }}
             </button>
-            <button type="button" class="pin-opt-btn" @click="usePinLock = !usePinLock">
-              {{ usePinLock ? 'Use 1-click unlock (no PIN)' : 'Use optional PIN lock (extra 2FA)' }}
-            </button>
             <p v-if="unlockErr" class="err">{{ unlockErr }}</p>
-            <p class="hint">Same wallet always recovers the exact same private wallet.</p>
+            <p class="hint">Same wallet + PIN always recovers the exact same wallet on any device.</p>
           </form>
         </section>
 

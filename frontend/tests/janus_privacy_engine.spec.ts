@@ -8,10 +8,7 @@ import {
   buildAndSignViewingEnvelope,
   buildAssertExitUnlinkabilityIx,
   buildDomainDerivationMessage,
-  buildInstantUnlockMessage,
   decryptNotesBackup,
-  deriveInstantSessionKeypair,
-  deriveInstantViewingKeyBytes,
   deriveSessionKeypair,
   deriveViewingKeyBytes,
   deriveViewingKeyFromEntropy,
@@ -19,6 +16,7 @@ import {
   formatMicroUsd,
   toHex,
   validateExitTarget,
+  weakPinReason,
 } from '../app/composables/useSessionKey';
 import type { ActiveJanusVault } from '../app/composables/walletState';
 import {
@@ -36,10 +34,8 @@ import {
   encryptUtxoV2,
   parseGroth16ProofToBytes,
   parsePublicSignalsToBytes,
-  readPendingPrivacyNotes,
-  addPendingPrivacyNote,
   addPendingPrivacyNoteEncrypted,
-  removePendingPrivacyNote,
+  removePendingPrivacyNoteEncrypted,
   readPendingPrivacyNotesEncrypted,
   encryptedNoteStorageKey,
   pendingNoteStorageKey,
@@ -228,7 +224,7 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     expect(b2 < BN254_FIELD_SIZE).toBe(true);
   });
 
-  it('persists multiple unspent Privacy Cash notes per owner without overwriting', () => {
+  it('persists multiple unspent Privacy Cash notes per owner encrypted without overwriting', async () => {
     const store = new Map<string, string>();
     (globalThis as any).window = {
       localStorage: {
@@ -237,6 +233,7 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
         removeItem: (k: string) => { store.delete(k); },
       },
     };
+    const vk = crypto.getRandomValues(new Uint8Array(32));
     const owner = '2yJpvykzisFt2FbVPX54KSxwPswwgVytZhmBV6xrqAu1';
     const noteA = {
       ownerPubkey: owner,
@@ -250,11 +247,11 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
       createdAtUnix: 1796500000,
     };
     const noteB = { ...noteA, commitment: 'commB', blinding: '222', encryptedHex: 'ddeeff', index: 109805 };
-    addPendingPrivacyNote(noteA);
-    addPendingPrivacyNote(noteB);
-    expect(readPendingPrivacyNotes(owner)).toHaveLength(2);
-    removePendingPrivacyNote(owner, 'commA');
-    const rem = readPendingPrivacyNotes(owner);
+    await addPendingPrivacyNoteEncrypted(noteA, vk, 'root');
+    await addPendingPrivacyNoteEncrypted(noteB, vk, 'root');
+    expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(2);
+    await removePendingPrivacyNoteEncrypted(owner, 'commA', vk, 'root');
+    const rem = await readPendingPrivacyNotesEncrypted(owner, vk, 'root');
     expect(rem).toHaveLength(1);
     expect(rem[0]!.blinding).toBe('222');
     delete (globalThis as any).window;
@@ -420,7 +417,7 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
       depositSignature: 'sigLegacySecret',
       createdAtUnix: 1796500000,
     };
-    addPendingPrivacyNote(legacyNote);
+    store.set(pendingNoteStorageKey(owner), JSON.stringify([legacyNote]));
     expect(store.has(pendingNoteStorageKey(owner))).toBe(true);
 
     const newNote = {
@@ -449,21 +446,23 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     delete (globalThis as any).window;
   });
 
-  it('supports deterministic 1-click instant unlock without a PIN while remaining isolated from PIN-derived keys', async () => {
-    const msg = new TextDecoder().decode(buildInstantUnlockMessage('janus.app', 'mainnet-beta', 0));
-    expect(msg).toContain('Janus Private Wallet Unlock v2');
-    expect(msg).toContain('Domain: janus.app');
+  it('enforces compulsory 6+ character PIN so a phished wallet signature alone cannot derive spend keys', async () => {
+    await expect(deriveSessionKeypair(sigA, '', 'janus.app', 0)).rejects.toThrow(/at least 6 characters/i);
+    await expect(deriveSessionKeypair(sigA, '12345', 'janus.app', 0)).rejects.toThrow(/at least 6 characters/i);
+    const kp = await deriveSessionKeypair(sigA, '123456', 'janus.app', 0);
+    expect(kp.publicKey.toBase58()).toHaveLength(44);
+  });
 
-    const k1 = await deriveInstantSessionKeypair(sigA, 'janus.app', 0);
-    const k2 = await deriveInstantSessionKeypair(sigA, 'janus.app', 0);
-    const kOtherDomain = await deriveInstantSessionKeypair(sigA, 'other.app', 0);
-    const kPin = await deriveSessionKeypair(sigA, 'strong-pin-99', 'janus.app', 0);
-    const vkInstant = await deriveInstantViewingKeyBytes(sigA, 'audit-2026', 0, 'mainnet-beta');
-
-    expect(k1.publicKey.toBase58()).toBe(k2.publicKey.toBase58());
-    expect(k1.publicKey.toBase58()).not.toBe(kOtherDomain.publicKey.toBase58());
-    expect(k1.publicKey.toBase58()).not.toBe(kPin.publicKey.toBase58());
-    expect(vkInstant).toHaveLength(32);
-    expect(Array.from(vkInstant)).not.toEqual(Array.from(k1.secretKey.slice(0, 32)));
+  it('rejects common, repeated and sequential PINs when one is first chosen, without locking out existing PINs', async () => {
+    for (const weak of ['123456', '000000', '111111', '654321', '121212', 'abcabc', 'abcdef', 'qwerty', 'password', ' Janus123 ', '987654']) {
+      expect(weakPinReason(weak), weak).not.toBeNull();
+    }
+    for (const ok of ['tide-49k', '583920', 'm00nrise', 'sol4ever!']) {
+      expect(weakPinReason(ok), ok).toBeNull();
+    }
+    expect(weakPinReason('12345')).toMatch(/at least 6/i);
+    // Derivation itself still accepts an older weak PIN so funded Shields stay unlockable.
+    const legacy = await deriveSessionKeypair(sigA, '123456', 'janus.app', 0);
+    expect(legacy.publicKey.toBase58().length).toBeGreaterThan(30);
   });
 });

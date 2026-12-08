@@ -187,19 +187,19 @@ async function handleRestoreRecoveredNotes() {
   if (!recoveredNotes.value.length) return;
   errorMsg.value = null;
   restoreStatusMsg.value = null;
+  const vk = activeSession.value?.viewingKeyBytes;
+  if (!vk) {
+    errorMsg.value = 'Unlock your Private Wallet first so restored notes stay encrypted.';
+    return;
+  }
   busy.value = true;
   try {
     const flow = await import('../composables/usePrivacyCashFlow');
-    const vk = activeSession.value?.viewingKeyBytes;
     for (const note of recoveredNotes.value) {
-      if (vk) {
-        const scope = activeSession.value && note.ownerPubkey === activeSession.value.pubkey ? 'shield' : 'root';
-        await flow.addPendingPrivacyNoteEncrypted(note, vk, scope);
-      } else {
-        flow.addPendingPrivacyNote(note);
-      }
+      const scope = activeSession.value && note.ownerPubkey === activeSession.value.pubkey ? 'shield' : 'root';
+      await flow.addPendingPrivacyNoteEncrypted(note, vk, scope);
     }
-    restoreStatusMsg.value = `Restored ${recoveredNotes.value.length} unspent note(s) into Add Funds / Cash Out.`;
+    restoreStatusMsg.value = `Restored ${recoveredNotes.value.length} encrypted note(s) into Add Funds / Cash Out.`;
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : String(err);
   } finally {

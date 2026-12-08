@@ -18,6 +18,7 @@ import {
   encryptNotesBackup,
   useSessionKey,
   validateExitTarget,
+  weakPinReason,
 } from '../composables/useSessionKey';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { signBase64TxWithKeypair, useSolanaWallet } from '../composables/useSolanaWallet';
@@ -33,7 +34,7 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'open-connect'): void }>();
 
 const api = useJanusApi();
 const toast = useToast();
-const { sessionModalTab, feesModalOpen, openGasOnSession, markShield } = useOnboarding();
+const { sessionModalTab, feesModalOpen, openGasOnSession, markShield, hasShield } = useOnboarding();
 const phoenixTrade = usePhoenixTrade();
 const { demoMode, demoPhxCrossUsd, adjustDemoBalances, moveDemoPhoenixToShield } = useJudgeDemo();
 const { activeSession, vaultBalances, refreshVaultBalances, deriveAndActivate, clearActiveSession } = useSessionKey();
@@ -41,7 +42,6 @@ const { rootPubkey, signMessage, signRootTransaction } = useSolanaWallet();
 
 const tab = ref<'unlock' | 'fund' | 'withdraw'>('unlock');
 const pin = ref('');
-const usePinLock = ref(false);
 const showPin = ref(false);
 const busy = ref(false);
 const withdrawing = ref(false);
@@ -268,10 +268,8 @@ async function syncPendingNotes() {
         ? await mod.readPendingPrivacyNotesEncrypted(activeSession.value.pubkey, vk, 'shield')
         : [];
     } else {
-      pendingRootNotes.value = rootPubkey.value ? mod.readPendingPrivacyNotes(rootPubkey.value) : [];
-      pendingShieldNotes.value = activeSession.value?.pubkey
-        ? mod.readPendingPrivacyNotes(activeSession.value.pubkey)
-        : [];
+      pendingRootNotes.value = [];
+      pendingShieldNotes.value = [];
     }
   } catch {
     pendingRootNotes.value = [];
@@ -345,13 +343,12 @@ async function handleImportBackupFile(ev: Event) {
     } else {
       const mod = await import('../composables/usePrivacyCashFlow');
       const vk = activeSession.value?.viewingKeyBytes;
+      if (!vk) {
+        throw new Error('Unlock your Private Wallet first so imported notes stay encrypted.');
+      }
       for (const note of valid) {
-        if (vk) {
-          const scope = activeSession.value && note.ownerPubkey === activeSession.value.pubkey ? 'shield' : 'root';
-          await mod.addPendingPrivacyNoteEncrypted(note, vk, scope);
-        } else {
-          mod.addPendingPrivacyNote(note);
-        }
+        const scope = activeSession.value && note.ownerPubkey === activeSession.value.pubkey ? 'shield' : 'root';
+        await mod.addPendingPrivacyNoteEncrypted(note, vk, scope);
       }
     }
     await syncPendingNotes();
@@ -378,7 +375,7 @@ watch(exitMode, (m) => {
 const fmt = (n: unknown) => (typeof n === 'number' ? new Intl.NumberFormat('en-US').format(n) : '...');
 const usdcSet = computed(() => telemetry.value?.trees?.usdc?.next_index ?? null);
 const solSet = computed(() => telemetry.value?.trees?.sol?.next_index ?? null);
-const pinOk = computed(() => !usePinLock.value || pin.value.trim().length >= 6);
+const pinOk = computed(() => pin.value.trim().length >= 6);
 const nowUnix = () => Math.floor(Date.now() / 1000);
 const isPresetFund = computed(() => FUND_PRESETS.some((p) => Math.abs(Number(fundUsd.value || 0) - p) < 1e-6));
 const isPresetExit = computed(() => FUND_PRESETS.some((p) => Math.abs(Number(exitAmount.value || 0) - p) < 1e-6));
@@ -428,18 +425,20 @@ async function unlock() {
     emit('open-connect');
     return;
   }
-  if (usePinLock.value && pin.value.trim().length < 6) {
+  if (!pinOk.value) {
     errorMsg.value = 'Your PIN needs at least 6 characters.';
+    return;
+  }
+  // Only screen PINs being chosen for the first time, so existing Shields always stay unlockable.
+  const weak = hasShield(rootPubkey.value) ? null : weakPinReason(pin.value);
+  if (weak) {
+    errorMsg.value = weak;
     return;
   }
   busy.value = true;
   try {
     await api.screenWallet(rootPubkey.value);
-    await deriveAndActivate({
-      signMessage,
-      ...(usePinLock.value ? { sessionPin: pin.value } : {}),
-      sessionIndex: 0,
-    });
+    await deriveAndActivate({ signMessage, sessionPin: pin.value, sessionIndex: 0 });
     if (rootPubkey.value) markShield(rootPubkey.value);
     pin.value = '';
     await refreshVaultBalances(api.getWalletBalances);
@@ -956,13 +955,13 @@ async function pullFromPhoenix() {
     <!-- Unlock / status -->
     <section v-if="tab === 'unlock'" class="pane">
       <template v-if="!activeSession">
-        <p class="lead">Approve once in your wallet to open your private trading wallet. Same wallet always recovers the same address.</p>
-        <form v-if="usePinLock" class="pin-row" @submit.prevent="unlock">
+        <p class="lead">Enter your PIN and approve once in your wallet. Both are required so a phished signature alone can never open your funds.</p>
+        <form class="pin-row" @submit.prevent="unlock">
           <input
             v-model="pin"
             :type="showPin ? 'text' : 'password'"
             class="pin"
-            placeholder="Optional PIN (6+ characters)"
+            placeholder="PIN (6+ characters)"
             autocomplete="off"
             autofocus
           />
@@ -973,10 +972,7 @@ async function pullFromPhoenix() {
         <button type="button" class="btn-primary cta" :disabled="busy || (!!rootPubkey && !pinOk)" @click="unlock">
           {{ !rootPubkey ? 'Connect Wallet' : busy ? 'Approve in Your Wallet…' : 'Unlock Private Wallet' }}
         </button>
-        <button type="button" class="linkish pin-opt-link" @click="usePinLock = !usePinLock">
-          {{ usePinLock ? 'Skip PIN (1-click unlock)' : 'Use optional PIN lock (extra 2FA)' }}
-        </button>
-        <p class="fine"><MIcon name="encrypted" :size="14" /> Your keys stay strictly on this device. Zero wallet pop-ups while you trade.</p>
+        <p class="fine"><MIcon name="encrypted" :size="14" /> Your PIN never leaves this device. Same wallet + PIN recovers it anywhere.</p>
       </template>
 
       <template v-else>

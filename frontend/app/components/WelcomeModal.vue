@@ -14,7 +14,7 @@ const points: { icon: string; title: string; body: Seg[] }[] = [
     title: 'Your Private Trading Wallet',
     body: [
       {
-        t: 'Approve once in your wallet to open a private trading wallet right in your browser (with an optional PIN lock). Only you hold the keys, and you get zero pop-ups while trading.',
+        t: 'Pick a 6-character PIN and approve once in your wallet. Both are needed to open or recover your private wallet, so a phished signature alone can never touch your funds.',
       },
     ],
   },

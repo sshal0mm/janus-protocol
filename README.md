@@ -37,7 +37,7 @@ Fund a non-custodial browser Shield through Privacy Cash, trade regular USDC acr
 
 ## Try it in 60 seconds (no wallet, $0)
 
-1. Open [janus.sshal0mm.dev](https://janus.sshal0mm.dev), click **Start Trading**, and pick **Try Instant Demo ($0 · No Wallet)**. Janus derives a real browser Private Wallet (1-click unlock or optional 2FA PIN) and seeds `$250.00` simulated USDC and `0.05` SOL.
+1. Open [janus.sshal0mm.dev](https://janus.sshal0mm.dev), click **Start Trading**, and pick **Try Instant Demo ($0 · No Wallet)**. Janus derives a real browser Private Wallet (compulsory 2FA `PBKDF2` + `HKDF`) and seeds `$250.00` simulated USDC and `0.05` SOL.
 2. Visit [`/perps/SOL`](https://janus.sshal0mm.dev/perps/SOL) (or any of `115` live Phoenix markets) and open an isolated long or short with on-chain TP/SL.
 3. Visit [`/predictions`](https://janus.sshal0mm.dev/predictions), inspect live World orderbooks, and place a simulated YES/NO fill.
 4. Open [`/portfolio`](https://janus.sshal0mm.dev/portfolio) to manage positions and pull Phoenix collateral back to your Shield (`Move to Shield`).
@@ -57,8 +57,8 @@ flowchart LR
     JG["Pinocchio Guard (5,816 B Live Mainnet)"] -->|"Enforces Non-Root Exit + Receipt PDA"| S
 ```
 
-1. **Unlock a non-custodial Private Wallet in 1 click (optional 2FA PIN).** One root wallet signature derives your browser Private Wallet via domain-bound `HKDF-SHA256` (`janus.sshal0mm.dev`), with an optional `210,000`-round `PBKDF2-SHA256` PIN lock for extra 2FA. Clear browser storage or switch machines, and the same signature (+ optional PIN) recovers the exact address offline. Our server never receives a private key.
-2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Deliver right away** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks, live timing/amount correlation warnings, real V2 UTXO range decryption + batched `/api/privacy/nullifiers/check` RPC verification across the last 250 outputs, `XChaCha20-Poly1305` encrypted `localStorage` pending notes, and encrypted JSON backup export). If your wallet holds `$USDC` and `0.0000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
+1. **Derive a non-custodial Private Wallet with compulsory 2FA PIN.** One root wallet signature + a compulsory 6+ character Session PIN runs `210,000`-round `PBKDF2-SHA256` and `HKDF-SHA256` inside browser WebCrypto, domain-bound to `janus.sshal0mm.dev`. A phished wallet signature alone can never derive or drain your funds. Clear browser storage or switch machines, and the same signature + PIN recovers the exact wallet offline. Our server never receives a private key.
+2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Deliver right away** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks, live timing/amount correlation warnings, real V2 UTXO range decryption + batched `/api/privacy/nullifiers/check` RPC verification across the last 250 outputs, encrypted-only `XChaCha20-Poly1305` `localStorage` pending notes with zero plaintext fallback, and encrypted JSON backup export). If your wallet holds `$USDC` and `0.0000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
 3. **Trade real venues behind an IP proxy.** `janus-api` derives Ember wrap/unwrap and Phoenix deposit/withdraw PDAs natively in Rust, proxies Phoenix registration, isolated order/TP-SL builders, and World traffic so upstream venues never observe your IP alongside your Shield, serves `115` markets over gzip/WebSocket, and caches `2s` Solana blockhashes. Unsigned V0 transactions return to your browser to compile and sign locally with zero wallet pop-ups.
 4. **Cash out cleanly with forensic checks and encrypted audit trails.** Bring Phoenix collateral back to your wallet (`~0.19%` instant fee), then cash out either via **Private Cash Out** (through Privacy Cash with standard buckets, Hold-in-Pool $\Delta N$ timing separation, and canonical `recipientAta` verification) or **Send to Fresh Wallet** (screened against US Treasury OFAC SDN with `HTTP 403` across static transaction keys + `recipientAta`, blocked if returning to your root wallet, and guarded atomically on-chain). Export `XChaCha20-Poly1305` + `Ed25519` attested Viewing Keys (distinguishing `realized_pnl_usdc`, `unrealized_pnl_usdc`, and `fees_excluded`) anytime for compliance verification.
 
@@ -142,11 +142,18 @@ Full tx breakdown, compute-unit benchmarks, and fee schedules are documented in 
 | Verified property | Explicit boundary |
 | :--- | :--- |
 | **ZK-broken funding & exits (`0` links verified)** | Once collateral enters Phoenix Eternal or World, order amounts execute in regular USDC and are visible at the venue level (isolated margin only is enabled in Janus). |
-| **Client-side non-custodial Shield derivation** | Recovery relies on root wallet `signMessage` + Session PIN. Hardware wallets that block arbitrary `signMessage` cannot derive or recover a Shield. |
+| **Client-side non-custodial Shield derivation** | Recovery relies on root wallet `signMessage` + Session PIN. Hardware wallets that block arbitrary `signMessage` cannot derive or recover a Shield. A phished signature alone cannot open a Shield, but an attacker who has one can still try to guess the PIN offline (each guess costs `210k` PBKDF2 rounds), so Janus rejects common, repeated and sequential PINs (`123456`, `121212`, `abcdef`…) when one is first chosen. |
 | **Venue IP isolation via `janus-api`** | Phoenix and World APIs never receive user client IPs, while Solana RPC and Privacy Cash relayer requests still transit the `janus-api` host. |
 | **On-chain `janus-guard` exit enforcement** | Direct Shield SOL/USDC withdrawals in `SessionModal.vue` prepend `AssertExitUnlinkability` (`JANUsAZb…JBwf`) and `/proof` exposes `AnchorReceipt`. Because the Shield is a browser EOA keypair (not a PDA custody vault), `janus-guard` protects Janus-built transactions against buggy UIs or builder tampering rather than blocking a user who exports their Shield key and signs raw transfers outside Janus. |
 | **World-only predictions in production** | Live prediction markets run **World (`world.xyz`)** solely across Sports, Crypto, Economics, Weather, Finance, and Politics; the optional `JupiterPredictionAdapter` is disabled by default (`JUPITER_PREDICTION_ENABLED=true` re-enables it for non-US hosts). |
-| **Correlation & rapid test timing** | Rapid Dec 7 verification deposited `5.10 USDC` and withdrew `4.71 USDC` `64` slots (`~25s`) apart for test speed. Real traders should use **Hold in Pool** (default on both **Add Funds** and **Private via Privacy Cash** exits) with standard denomination buckets and $\Delta N$ Timing Shield across incoming pool volume. |
+| **Correlation & rapid test timing** | Rapid Dec 7 verification deposited `5.10 USDC` and withdrew `4.71 USDC` `64` slots (`~25s`) apart for test speed. Real traders should use **Hold in Pool** (default on both **Add Funds** and **Private Cash Out**) with standard denomination buckets and $\Delta N$ Timing Shield across incoming pool volume. |
+
+### What still links you
+
+1. **Amount & timing correlation:** Depositing and withdrawing back-to-back (or using an unusual exact dollar amount) through Privacy Cash can still be paired heuristically on-chain, even when the 6-vector BFS audit scores `Grade A+`. Keep **Hold in Pool** enabled (wait ≥15 min across incoming pool deposits) and pick round buckets (`$5`, `$10`, `$25`, `$50`, `$100`).
+2. **Public venue activity:** Once funds enter Phoenix Eternal or World, your Private Wallet's order sizes, leverage, liquidation levels, and bets are public on-chain under that Private Wallet pubkey (isolated margin only prevents cross-position clustering, not trade visibility).
+3. **Proxy & relayer metadata:** `janus-api` isolates your client IP from Phoenix and World, while `janus-api` and Privacy Cash's relayer still observe request/IP metadata and Merkle proof queries.
+4. **Off-app key export, 2-hop links & upgrade authority:** Because the Private Wallet is a browser EOA, exporting the key to sign outside Janus or routing a direct exit through a 2-hop intermediary back to your main wallet is not blocked by `janus-guard`. Additionally, `JANUsAZb…JBwf` is currently upgradeable by the demo authority `JAnuSCo5…`.
 
 ## Run it yourself
 
@@ -166,7 +173,7 @@ pnpm --dir frontend install && pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 
-`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`17/17` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.47 kB` / `97.79 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
+`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`36 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`18/18` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.47 kB` / `97.79 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
 
 ### Attributions
 
@@ -177,6 +184,7 @@ node scripts/mainnet_sim_e2e.mjs
 
 ## What comes next
 
+- **Face ID, Touch ID & device keychain unlock:** Add a passkey (WebAuthn PRF) or OS keychain secret as the second factor next to the wallet signature, so users unlock with Face ID or Touch ID instead of typing a PIN and a phished signature is useless without the user's device.
 - **Janus MCP & `janus` CLI for agents:** Expose Shield balances, `Grade A+` unlinkability checks, and isolated perp/prediction execution to chat connectors and terminal agents while keeping Shield signing strictly local.
 - **Multi-Shield rotation & order splitting:** Enable Shield `#0, #1, #2…` rotation and multi-relayer / Jito (`jitodontfront`) routing so strategies and large clips avoid size or timing clustering.
 - **Universal co-signed `janus-guard` coverage:** Extend `JANUsAZb…JBwf` verification across co-signed Phoenix and World builders plus optional encrypted local conditional stops.
