@@ -38,6 +38,9 @@ import {
   addPendingPrivacyNoteEncrypted,
   removePendingPrivacyNoteEncrypted,
   readPendingPrivacyNotesEncrypted,
+  submitDepositWithPrePersist,
+  reconcileUnconfirmedNote,
+  checkNoteAlreadySpent,
   encryptedNoteStorageKey,
   pendingNoteStorageKey,
   serializeProofAndExtData,
@@ -492,5 +495,239 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     // Derivation itself still accepts an older weak PIN so funded Shields stay unlockable.
     const legacy = await deriveSessionKeypair(sigA, '123456', 'janus.app', 0);
     expect(legacy.publicKey.toBase58().length).toBeGreaterThan(30);
+  });
+
+  it('pre-persists unconfirmed Privacy Cash note before relay and keeps it on timeout/502 error', async () => {
+    const store = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    };
+    const vk = crypto.getRandomValues(new Uint8Array(32));
+    const owner = 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa';
+    const baseNote = {
+      ownerPubkey: owner,
+      amountMicro: '2140000',
+      blinding: '123456789012',
+      index: 109910,
+      mintAddress: USDC_MINT_PK.toBase58(),
+      commitment: 'comm_prepersist_1',
+      encryptedHex: 'aabbcc11',
+      depositSignature: '',
+      createdAtUnix: 1796750000,
+    };
+
+    let sawSavedBeforeRelayReject = false;
+    await expect(
+      submitDepositWithPrePersist({
+        note: baseNote,
+        signedTransaction: 'dGVzdA==',
+        viewingKeyBytes: vk,
+        noteScope: 'root',
+        api: {
+          relayPrivacyDeposit: async () => {
+            const during = await readPendingPrivacyNotesEncrypted(owner, vk, 'root');
+            sawSavedBeforeRelayReject = during.length === 1 && during[0]?.unconfirmed === true;
+            const err: any = new Error('Request timed out after 85s');
+            err.status = 0;
+            throw err;
+          },
+        },
+      }),
+    ).rejects.toThrow(/timed out/i);
+
+    expect(sawSavedBeforeRelayReject).toBe(true);
+    const afterErr = await readPendingPrivacyNotesEncrypted(owner, vk, 'root');
+    expect(afterErr).toHaveLength(1);
+    expect(afterErr[0]?.unconfirmed).toBe(true);
+
+    const ok = await submitDepositWithPrePersist({
+      note: baseNote,
+      signedTransaction: 'dGVzdA==',
+      viewingKeyBytes: vk,
+      noteScope: 'root',
+      api: { relayPrivacyDeposit: async () => ({ signature: '5ConfirmedSig' }) },
+    });
+    expect(ok.signature).toBe('5ConfirmedSig');
+    const afterOk = await readPendingPrivacyNotesEncrypted(owner, vk, 'root');
+    expect(afterOk).toHaveLength(1);
+    expect(afterOk[0]?.unconfirmed).toBeUndefined();
+    expect(afterOk[0]?.depositSignature).toBe('5ConfirmedSig');
+    delete (globalThis as any).window;
+  });
+
+  it('drops pre-persisted note when relay rejects pre-broadcast with HTTP 400 or 403', async () => {
+    const store = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    };
+    const vk = crypto.getRandomValues(new Uint8Array(32));
+    const owner = 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa';
+    await expect(
+      submitDepositWithPrePersist({
+        note: {
+          ownerPubkey: owner,
+          amountMicro: '2140000',
+          blinding: '123456789012',
+          index: 109911,
+          mintAddress: USDC_MINT_PK.toBase58(),
+          commitment: 'comm_ofac_reject',
+          encryptedHex: 'ddeeff22',
+          depositSignature: '',
+          createdAtUnix: 1796750000,
+        },
+        signedTransaction: 'dGVzdA==',
+        viewingKeyBytes: vk,
+        noteScope: 'root',
+        api: {
+          relayPrivacyDeposit: async () => {
+            const err: any = new Error('OFAC sanctioned');
+            err.status = 403;
+            throw err;
+          },
+        },
+      }),
+    ).rejects.toThrow(/OFAC/i);
+
+    expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(0);
+    delete (globalThis as any).window;
+  });
+
+  it('guards unconfirmed dismiss until blockhash expires and promotes indexed notes', async () => {
+    const store = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    };
+    const vk = crypto.getRandomValues(new Uint8Array(32));
+    const owner = 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa';
+    const unconfirmedNote = {
+      ownerPubkey: owner,
+      amountMicro: '2140000',
+      blinding: '123456789012',
+      index: 109912,
+      mintAddress: USDC_MINT_PK.toBase58(),
+      commitment: 'comm_guard_dismiss',
+      encryptedHex: 'aabbcc99',
+      depositSignature: '',
+      createdAtUnix: 1000,
+      unconfirmed: true,
+    };
+    await addPendingPrivacyNoteEncrypted(unconfirmedNote, vk, 'root');
+
+    // Inside 120s window and not indexed: refuses deletion.
+    const tooEarly = await reconcileUnconfirmedNote({
+      note: unconfirmedNote,
+      viewingKeyBytes: vk,
+      noteScope: 'root',
+      deleteIfExpired: true,
+      nowUnix: 1050,
+      api: { checkPrivacyUtxoIndexed: async () => ({ exists: false }) },
+    });
+    expect(tooEarly).toEqual({ status: 'too_recent', waitSeconds: 70 });
+    expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(1);
+
+    // If check throws, note stays saved.
+    await expect(
+      reconcileUnconfirmedNote({
+        note: unconfirmedNote,
+        viewingKeyBytes: vk,
+        noteScope: 'root',
+        deleteIfExpired: true,
+        nowUnix: 1300,
+        api: { checkPrivacyUtxoIndexed: async () => { throw new Error('rpc down'); } },
+      }),
+    ).rejects.toThrow(/rpc down/i);
+    expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(1);
+
+    // If indexed in pool, promotes to confirmed instead of deleting even with deleteIfExpired: true.
+    const promoted = await reconcileUnconfirmedNote({
+      note: unconfirmedNote,
+      viewingKeyBytes: vk,
+      noteScope: 'root',
+      deleteIfExpired: true,
+      nowUnix: 1300,
+      api: { checkPrivacyUtxoIndexed: async () => ({ exists: true }) },
+    });
+    expect(promoted).toEqual({ status: 'confirmed' });
+    const afterPromote = await readPendingPrivacyNotesEncrypted(owner, vk, 'root');
+    expect(afterPromote).toHaveLength(1);
+    expect(afterPromote[0]?.unconfirmed).toBeUndefined();
+
+    // Past 120s window and genuinely absent: deletes cleanly.
+    await addPendingPrivacyNoteEncrypted(unconfirmedNote, vk, 'root');
+    const dismissed = await reconcileUnconfirmedNote({
+      note: unconfirmedNote,
+      viewingKeyBytes: vk,
+      noteScope: 'root',
+      deleteIfExpired: true,
+      nowUnix: 1200,
+      api: { checkPrivacyUtxoIndexed: async () => ({ exists: false }) },
+    });
+    expect(dismissed).toEqual({ status: 'dismissed' });
+    expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(0);
+    delete (globalThis as any).window;
+  });
+
+  it('removes stale pending notes automatically when checkPrivacyNullifiers reports spent', async () => {
+    const store = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    };
+    const vk = crypto.getRandomValues(new Uint8Array(32));
+    const owner = 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa';
+    const note = {
+      ownerPubkey: owner,
+      amountMicro: '2140000',
+      blinding: '123456789012',
+      index: 109913,
+      mintAddress: USDC_MINT_PK.toBase58(),
+      commitment: '999999999',
+      encryptedHex: '11223344',
+      depositSignature: '5SigSpent',
+      createdAtUnix: 1796750000,
+    };
+    await addPendingPrivacyNoteEncrypted(note, vk, 'root');
+    const mockPoseidon = (arr: string[]) => String(arr.join(':').length * 1000 + 7);
+    const keys = { encryptionKeyV2: vk, utxoPrivKeyV2: 42n, utxoPubkey: '12345' };
+
+    const notSpent = await checkNoteAlreadySpent({
+      note,
+      leafIndex: 109913,
+      keys,
+      poseidonHash: mockPoseidon,
+      viewingKeyBytes: vk,
+      noteScope: 'root',
+      api: { checkPrivacyNullifiers: async () => ({ spent: [false, false] }) },
+    });
+    expect(notSpent).toBe(false);
+    expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(1);
+
+    const spent = await checkNoteAlreadySpent({
+      note,
+      leafIndex: 109913,
+      keys,
+      poseidonHash: mockPoseidon,
+      viewingKeyBytes: vk,
+      noteScope: 'root',
+      api: { checkPrivacyNullifiers: async () => ({ spent: [true, false] }) },
+    });
+    expect(spent).toBe(true);
+    expect(await readPendingPrivacyNotesEncrypted(owner, vk, 'root')).toHaveLength(0);
+    delete (globalThis as any).window;
   });
 });

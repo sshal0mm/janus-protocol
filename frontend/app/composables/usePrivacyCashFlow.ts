@@ -49,6 +49,7 @@ export interface PendingPrivacyNote {
   encryptedHex: string;
   depositSignature: string;
   createdAtUnix: number;
+  unconfirmed?: boolean;
 }
 
 export interface SerializedExtData {
@@ -434,9 +435,99 @@ export interface PrivacyCashApiClient {
   getExecContext: () => Promise<{ blockhash: string; last_valid_block_height: number; cu_price_micro_lamports: number }>;
   getPrivacyMerkleProof: (commitments: string, token?: 'sol' | 'usdc') => Promise<any>;
   checkPrivacyUtxoIndexed: (encryptedHex: string, token?: string) => Promise<{ exists?: boolean }>;
+  checkPrivacyNullifiers?: (pdas: string[]) => Promise<{ spent?: boolean[] }>;
   postPrivacyUtxosIndices?: (encryptedOutputs: string[], token?: 'sol' | 'usdc') => Promise<{ indices?: number[] }>;
   relayPrivacyDeposit: (isSpl: boolean, payload: Record<string, any>) => Promise<any>;
   relayPrivacyWithdraw: (isSpl: boolean, payload: Record<string, any>) => Promise<any>;
+}
+
+export const BLOCKHASH_EXPIRY_WINDOW_SEC = 120;
+
+export type ReconcileNoteResult =
+  | { status: 'confirmed' }
+  | { status: 'too_recent'; waitSeconds: number }
+  | { status: 'expired_not_indexed' }
+  | { status: 'dismissed' };
+
+/**
+ * Checks whether an `unconfirmed` deposit actually landed in the Privacy Cash pool before
+ * allowing removal. If indexed, clears `unconfirmed`; if absent inside Solana's ~2 min
+ * blockhash window, refuses deletion; once expired and `deleteIfExpired` is true, deletes it.
+ */
+export async function reconcileUnconfirmedNote(opts: {
+  note: PendingPrivacyNote;
+  api: Pick<PrivacyCashApiClient, 'checkPrivacyUtxoIndexed'>;
+  viewingKeyBytes: Uint8Array;
+  noteScope: 'root' | 'shield';
+  deleteIfExpired?: boolean;
+  nowUnix?: number;
+  blockhashWindowSec?: number;
+}): Promise<ReconcileNoteResult> {
+  const res = await opts.api.checkPrivacyUtxoIndexed(opts.note.encryptedHex, 'usdc');
+  if (res?.exists) {
+    const confirmed: PendingPrivacyNote = { ...opts.note };
+    delete confirmed.unconfirmed;
+    await addPendingPrivacyNoteEncrypted(confirmed, opts.viewingKeyBytes, opts.noteScope);
+    return { status: 'confirmed' };
+  }
+  const now = opts.nowUnix ?? Math.floor(Date.now() / 1000);
+  const windowSec = opts.blockhashWindowSec ?? BLOCKHASH_EXPIRY_WINDOW_SEC;
+  const age = Math.max(0, now - (opts.note.createdAtUnix || 0));
+  if (age < windowSec) {
+    return { status: 'too_recent', waitSeconds: Math.max(1, windowSec - age) };
+  }
+  if (opts.deleteIfExpired) {
+    await removePendingPrivacyNoteEncrypted(
+      opts.note.ownerPubkey,
+      opts.note.commitment,
+      opts.viewingKeyBytes,
+      opts.noteScope,
+    );
+    return { status: 'dismissed' };
+  }
+  return { status: 'expired_not_indexed' };
+}
+
+/**
+ * Checks on-chain nullifier PDAs via `/api/privacy/nullifiers/check`. If the note is
+ * already spent on-chain, removes the stale local note and returns true.
+ */
+export async function checkNoteAlreadySpent(opts: {
+  note: PendingPrivacyNote;
+  leafIndex: number;
+  keys: PrivacyCashKeys;
+  poseidonHash: (arr: string[]) => string;
+  api: Pick<PrivacyCashApiClient, 'checkPrivacyNullifiers'>;
+  viewingKeyBytes: Uint8Array;
+  noteScope: 'root' | 'shield';
+}): Promise<boolean> {
+  if (!opts.api.checkPrivacyNullifiers) return false;
+  const { nullifier0Pda, nullifier1Pda } = computeUtxoNullifierPdas(
+    opts.poseidonHash,
+    opts.note.amountMicro,
+    opts.keys.utxoPubkey,
+    opts.note.blinding,
+    opts.leafIndex,
+    opts.keys.utxoPrivKeyV2,
+    USDC_MINT_PK,
+  );
+  const res = await opts.api.checkPrivacyNullifiers([
+    nullifier0Pda.toBase58(),
+    nullifier1Pda.toBase58(),
+  ]);
+  if (res?.spent?.some(Boolean)) {
+    await removePendingPrivacyNoteEncrypted(
+      opts.note.ownerPubkey,
+      opts.note.commitment,
+      opts.viewingKeyBytes,
+      opts.noteScope,
+    );
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(pendingNoteStorageKey(opts.note.ownerPubkey));
+    }
+    return true;
+  }
+  return false;
 }
 
 const cachedSignatures = new Map<string, Uint8Array>();
@@ -478,6 +569,44 @@ async function waitForIndexed(
     }
   }
   return false;
+}
+
+/**
+ * Saves an encrypted `unconfirmed` note before calling the relayer so a relay timeout
+ * or ambiguous failure never loses a deposit that landed on-chain. Definitive pre-broadcast
+ * rejections (400 / 403) remove the draft note.
+ */
+export async function submitDepositWithPrePersist(opts: {
+  note: PendingPrivacyNote;
+  signedTransaction: string;
+  api: Pick<PrivacyCashApiClient, 'relayPrivacyDeposit'>;
+  viewingKeyBytes: Uint8Array;
+  noteScope: 'root' | 'shield';
+}): Promise<{ note: PendingPrivacyNote; signature: string }> {
+  const draft: PendingPrivacyNote = { ...opts.note, unconfirmed: true };
+  await addPendingPrivacyNoteEncrypted(draft, opts.viewingKeyBytes, opts.noteScope);
+  try {
+    const relayRes = await opts.api.relayPrivacyDeposit(true, {
+      signedTransaction: opts.signedTransaction,
+      senderAddress: opts.note.ownerPubkey,
+      mintAddress: opts.note.mintAddress,
+    });
+    const sig = String(relayRes?.signature || '');
+    const confirmed: PendingPrivacyNote = { ...draft, depositSignature: sig };
+    delete confirmed.unconfirmed;
+    await addPendingPrivacyNoteEncrypted(confirmed, opts.viewingKeyBytes, opts.noteScope);
+    return { note: confirmed, signature: sig };
+  } catch (err: any) {
+    if (err?.status === 400 || err?.status === 403) {
+      await removePendingPrivacyNoteEncrypted(
+        opts.note.ownerPubkey,
+        opts.note.commitment,
+        opts.viewingKeyBytes,
+        opts.noteScope,
+      );
+    }
+    throw err;
+  }
 }
 
 /** Deposits USDC from `signerPubkey` into the Privacy Cash pool and persists the UTXO note. */
@@ -643,26 +772,25 @@ export async function depositUsdcToPrivacyCash(opts: {
   const signedTxB64 = await opts.signTransaction(bytesToB64(vtx.serialize()));
 
   opts.onStage?.('Submitting deposit via Privacy Cash relayer...');
-  const relayRes = await opts.api.relayPrivacyDeposit(true, {
-    signedTransaction: signedTxB64,
-    senderAddress: opts.signerPubkey,
-    mintAddress: USDC_MINT_PK.toBase58(),
-  });
-  const sig = String(relayRes?.signature || '');
   const encryptedHex = bytesToHex(encryptedOutput1);
-
-  const note: PendingPrivacyNote = {
-    ownerPubkey: opts.signerPubkey,
-    amountMicro: outAmount[0]!,
-    blinding: outBlinding[0]!,
-    index: nextIndex,
-    mintAddress: USDC_MINT_PK.toBase58(),
-    commitment: outCommitments[0]!,
-    encryptedHex,
-    depositSignature: sig,
-    createdAtUnix: Math.floor(Date.now() / 1000),
-  };
-  await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
+  const scope = opts.noteScope ?? 'root';
+  const { note, signature: sig } = await submitDepositWithPrePersist({
+    note: {
+      ownerPubkey: opts.signerPubkey,
+      amountMicro: outAmount[0]!,
+      blinding: outBlinding[0]!,
+      index: nextIndex,
+      mintAddress: USDC_MINT_PK.toBase58(),
+      commitment: outCommitments[0]!,
+      encryptedHex,
+      depositSignature: '',
+      createdAtUnix: Math.floor(Date.now() / 1000),
+    },
+    signedTransaction: signedTxB64,
+    api: opts.api,
+    viewingKeyBytes: opts.viewingKeyBytes,
+    noteScope: scope,
+  });
 
   const indexed = await waitForIndexed(opts.api, encryptedHex, opts.onStage);
   if (indexed && opts.api.postPrivacyUtxosIndices) {
@@ -671,7 +799,7 @@ export async function depositUsdcToPrivacyCash(opts: {
       const liveIdx = idxRes?.indices?.[0];
       if (typeof liveIdx === 'number' && Number.isFinite(liveIdx) && liveIdx >= 0) {
         note.index = liveIdx;
-        await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
+        await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, scope);
       }
     } catch {
       // Index will still be re-resolved before withdrawal.
@@ -709,7 +837,7 @@ export async function withdrawNoteFromPrivacyCash(opts: {
   viewingKeyBytes: Uint8Array;
   noteScope?: 'root' | 'shield';
   onStage?: (stage: string) => void;
-}): Promise<{ signature: string; netUsdc: number; feeUsdc: number }> {
+}): Promise<{ signature: string; netUsdc: number; feeUsdc: number; alreadySpent?: boolean }> {
   const { WasmFactory } = await import('@lightprotocol/hasher.rs');
   const lightWasm = await WasmFactory.getInstance();
   const hash = (arr: string[]) => lightWasm.poseidonHashString(arr);
@@ -737,6 +865,24 @@ export async function withdrawNoteFromPrivacyCash(opts: {
   }
 
   const leafIndex = await resolveLeafIndex(opts.api, opts.note, proofRes);
+  if (opts.api.checkPrivacyNullifiers) {
+    try {
+      const alreadySpent = await checkNoteAlreadySpent({
+        note: opts.note,
+        leafIndex,
+        keys: opts.keys,
+        poseidonHash: hash,
+        api: opts.api,
+        viewingKeyBytes: opts.viewingKeyBytes,
+        noteScope: opts.noteScope ?? 'root',
+      });
+      if (alreadySpent) {
+        return { signature: '', netUsdc: 0, feeUsdc: 0, alreadySpent: true };
+      }
+    } catch {
+      // Fall through cleanly if nullifier RPC check transiently fails.
+    }
+  }
   const mintField = getMintAddressField(USDC_MINT_PK);
   const dummyBlinding = generateCsprngBlinding().toString();
   const dummyCommitment = utxoCommitment(hash, '0', opts.keys.utxoPubkey, dummyBlinding, mintField);

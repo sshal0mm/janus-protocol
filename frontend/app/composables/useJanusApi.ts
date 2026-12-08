@@ -168,14 +168,14 @@ export function useJanusApi() {
       apiFetch<any>('/api/privacy/relay/deposit', {
         method: 'POST',
         body: JSON.stringify({ is_spl, payload }),
-        timeoutMs: 75_000,
+        timeoutMs: 85_000,
       }),
 
     relayPrivacyWithdraw: (is_spl: boolean, payload: Record<string, any>) =>
       apiFetch<any>('/api/privacy/relay/withdraw', {
         method: 'POST',
         body: JSON.stringify({ is_spl, payload }),
-        timeoutMs: 75_000,
+        timeoutMs: 85_000,
       }),
 
     // Gasless USDC -> SOL gas swap via Jupiter Ultra v1

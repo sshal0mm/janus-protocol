@@ -241,6 +241,7 @@ watch(
         void refreshVaultBalances(api.getWalletBalances);
         void refreshPhoenixCollateral();
       }
+      void syncPendingNotes();
     }
   },
   { immediate: true },
@@ -250,6 +251,32 @@ watch(tab, () => {
   fundStage.value = null;
   exitStage.value = null;
 });
+
+async function reconcilePendingScope(
+  notes: PendingPrivacyNote[],
+  scope: 'root' | 'shield',
+  vk: Uint8Array,
+): Promise<boolean> {
+  const unconfirmed = notes.filter((n) => n.unconfirmed);
+  if (!unconfirmed.length) return false;
+  const mod = await import('../composables/usePrivacyCashFlow');
+  let changed = false;
+  for (const note of unconfirmed) {
+    try {
+      const r = await mod.reconcileUnconfirmedNote({
+        note,
+        api,
+        viewingKeyBytes: vk,
+        noteScope: scope,
+        deleteIfExpired: false,
+      });
+      if (r.status === 'confirmed') changed = true;
+    } catch {
+      // Keep unconfirmed note untouched on transient check failures.
+    }
+  }
+  return changed;
+}
 
 async function syncPendingNotes() {
   if (demoMode.value) {
@@ -261,12 +288,25 @@ async function syncPendingNotes() {
     const mod = await import('../composables/usePrivacyCashFlow');
     const vk = activeSession.value?.viewingKeyBytes;
     if (vk) {
-      pendingRootNotes.value = rootPubkey.value
+      let rootList = rootPubkey.value
         ? await mod.readPendingPrivacyNotesEncrypted(rootPubkey.value, vk, 'root')
         : [];
-      pendingShieldNotes.value = activeSession.value?.pubkey
+      let shieldList = activeSession.value?.pubkey
         ? await mod.readPendingPrivacyNotesEncrypted(activeSession.value.pubkey, vk, 'shield')
         : [];
+      pendingRootNotes.value = rootList;
+      pendingShieldNotes.value = shieldList;
+
+      const [rootPromoted, shieldPromoted] = await Promise.all([
+        reconcilePendingScope(rootList, 'root', vk),
+        reconcilePendingScope(shieldList, 'shield', vk),
+      ]);
+      if (rootPromoted && rootPubkey.value) {
+        pendingRootNotes.value = await mod.readPendingPrivacyNotesEncrypted(rootPubkey.value, vk, 'root');
+      }
+      if (shieldPromoted && activeSession.value?.pubkey) {
+        pendingShieldNotes.value = await mod.readPendingPrivacyNotesEncrypted(activeSession.value.pubkey, vk, 'shield');
+      }
     } else {
       pendingRootNotes.value = [];
       pendingShieldNotes.value = [];
@@ -274,6 +314,33 @@ async function syncPendingNotes() {
   } catch {
     pendingRootNotes.value = [];
     pendingShieldNotes.value = [];
+  }
+}
+
+async function dismissPendingNote(note: PendingPrivacyNote, scope: 'root' | 'shield') {
+  if (!activeSession.value?.viewingKeyBytes) return;
+  try {
+    const mod = await import('../composables/usePrivacyCashFlow');
+    const res = await mod.reconcileUnconfirmedNote({
+      note,
+      api,
+      viewingKeyBytes: activeSession.value.viewingKeyBytes,
+      noteScope: scope,
+      deleteIfExpired: true,
+    });
+    await syncPendingNotes();
+    if (res.status === 'confirmed') {
+      toast.success('Deposit Found in Pool', 'This deposit landed on-chain and is ready to deliver.');
+    } else if (res.status === 'too_recent') {
+      toast.info(
+        'Wait Before Dismissing',
+        `Wait ${res.waitSeconds}s for Solana's ~2 min blockhash window to expire before removing this note.`,
+      );
+    } else if (res.status === 'dismissed') {
+      toast.info('Unconfirmed Entry Removed', 'Verified not in the pool after blockhash expiry.');
+    }
+  } catch {
+    toast.error('Could Not Verify Pool Status', 'Left the saved note in place so nothing can be lost.');
   }
 }
 
@@ -594,6 +661,11 @@ async function deliverPendingNote(note: PendingPrivacyNote) {
       onStage: (s) => (fundStage.value = s),
     });
     await syncPendingNotes();
+    if (wd.alreadySpent) {
+      toast.info('Already Delivered', 'This pooled note was already spent on-chain. Your balance has been refreshed.');
+      await refreshVaultBalances(api.getWalletBalances);
+      return;
+    }
     toast.success(
       `Delivered +$${wd.netUsdc.toFixed(2)} USDC to Shield`,
       `0 links to your Root wallet ($${wd.feeUsdc.toFixed(2)} relayer fee).`,
@@ -647,6 +719,11 @@ async function deliverPendingShieldNote(note: PendingPrivacyNote) {
       onStage: (s) => (exitStage.value = s),
     });
     await syncPendingNotes();
+    if (wd.alreadySpent) {
+      toast.info('Already Paid Out', 'This pooled note was already spent on-chain. Your balance has been refreshed.');
+      await refreshVaultBalances(api.getWalletBalances);
+      return;
+    }
     toast.success(
       `Private Exit: +$${wd.netUsdc.toFixed(2)} USDC`,
       'Recovered queued pool payout with 0 link to your Shield.',
@@ -1049,8 +1126,15 @@ async function pullFromPhoenix() {
 
       <div v-for="note in pendingRootNotes" :key="note.commitment" class="phx-box note-card">
         <div class="phx-copy">
-          <strong>${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }} USDC ready to deliver</strong>
-          <span>Holding in pool for privacy · Save an encrypted backup before clearing browser storage.</span>
+          <strong>
+            ${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }}
+            {{ note.unconfirmed ? 'USDC unconfirmed (saved)' : 'USDC ready to deliver' }}
+          </strong>
+          <span v-if="note.unconfirmed">
+            Relay timed out or errored before confirming. If it landed on-chain, click Deliver once indexed.
+            <button type="button" class="linkish" @click="dismissPendingNote(note, 'root')">Dismiss</button>
+          </span>
+          <span v-else>Holding in pool for privacy · Save an encrypted backup before clearing browser storage.</span>
         </div>
         <button type="button" class="btn-primary phx-btn" :disabled="fundBusy" @click="deliverPendingNote(note)">
           {{ fundBusy ? 'Delivering…' : 'Deliver to Wallet' }}
@@ -1214,8 +1298,15 @@ async function pullFromPhoenix() {
         <input v-model="exitRecipient" type="text" class="pin mono" placeholder="Destination Solana address" />
         <div v-for="note in pendingShieldNotes" :key="note.commitment" class="phx-box note-card">
           <div class="phx-copy">
-            <strong>${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }} USDC cash-out ready</strong>
-            <span>Holding in pool for privacy · Click below to send to the destination above.</span>
+            <strong>
+              ${{ (Number(note.amountMicro) / 1_000_000).toFixed(2) }}
+              {{ note.unconfirmed ? 'USDC cash-out unconfirmed (saved)' : 'USDC cash-out ready' }}
+            </strong>
+            <span v-if="note.unconfirmed">
+              Relay timed out or errored before confirming. If it landed on-chain, click Finish once indexed.
+              <button type="button" class="linkish" @click="dismissPendingNote(note, 'shield')">Dismiss</button>
+            </span>
+            <span v-else>Holding in pool for privacy · Click below to send to the destination above.</span>
           </div>
           <button
             type="button"
