@@ -10,6 +10,15 @@ async fn main() {
         .init();
 
     let state = AppState::from_env().expect("failed to initialize Janus AppState");
+    {
+        let st_ofac = state.clone();
+        tokio::spawn(async move {
+            match janus_api::router::sync_ofac_from_mirror(&st_ofac).await {
+                Ok(v) => tracing::info!(ofac = %v, "startup OFAC SDN sync complete"),
+                Err(e) => tracing::warn!(code = e.code, msg = %e.message, "startup OFAC SDN sync skipped"),
+            }
+        });
+    }
     state.hub.start(std::env::var("WORLD_API_KEY").ok());
     // Keep the first page of every home-feed tab and category warm, so first visits and tab
     // switches never wait on a venue.

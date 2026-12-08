@@ -276,6 +276,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/comments/:room", get(comments_list))
         .route("/api/comments", post(comments_post))
         .route("/api/wallet/balances", get(wallet_balances))
+        .route("/api/wallet/signatures", get(wallet_signatures))
         // Privacy Cash proxy & timing shield
         .route("/api/privacy/telemetry", get(privacy_telemetry))
         .route("/api/privacy/alt", get(privacy_alt))
@@ -576,6 +577,31 @@ async fn wallet_balances(
     })))
 }
 
+#[derive(Deserialize)]
+struct WalletSigsQuery {
+    wallet: String,
+    limit: Option<usize>,
+}
+
+async fn wallet_signatures(
+    State(st): State<AppState>,
+    Query(q): Query<WalletSigsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let parsed = SolanaPubkey::parse(&q.wallet)
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wallet", q.wallet.clone()))?;
+    let limit = q.limit.unwrap_or(10).clamp(1, 20);
+    let sigs = st
+        .rpc
+        .get_signatures_for_address(parsed.as_str(), limit)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "rpc_error", e.to_string()))?;
+    let list: Vec<String> = sigs.into_iter().map(|s| s.signature).collect();
+    Ok(Json(json!({
+        "wallet": parsed.as_str(),
+        "signatures": list,
+    })))
+}
+
 async fn eval_fair_value_for(
     st: &AppState,
     asset: PerpAsset,
@@ -782,9 +808,7 @@ async fn privacy_relay_deposit(
     );
     for tx_key in ["signedTransaction", "transaction"] {
         if let Some(tx_b64) = req.payload.get(tx_key).and_then(|v| v.as_str()) {
-            if let Some(fee_payer) = extract_tx_fee_payer_from_base64(tx_b64) {
-                candidates.push(fee_payer);
-            }
+            candidates.extend(extract_tx_static_accounts_from_base64(tx_b64));
         }
     }
     let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
@@ -843,24 +867,53 @@ fn read_compact_u16(bytes: &[u8], offset: &mut usize) -> Option<usize> {
     None
 }
 
-fn extract_tx_fee_payer_from_base64(tx_b64: &str) -> Option<String> {
+fn extract_tx_static_accounts_from_base64(tx_b64: &str) -> Vec<String> {
     use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(tx_b64.trim())
-        .ok()?;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(tx_b64.trim()) else {
+        return Vec::new();
+    };
     let mut offset = 0usize;
-    let num_sigs = read_compact_u16(&bytes, &mut offset)?;
-    offset = offset.checked_add(num_sigs.checked_mul(64)?)?;
-    let first_msg_byte = *bytes.get(offset)?;
+    let Some(num_sigs) = read_compact_u16(&bytes, &mut offset) else {
+        return Vec::new();
+    };
+    let Some(msg_off) = num_sigs.checked_mul(64).and_then(|n| offset.checked_add(n)) else {
+        return Vec::new();
+    };
+    offset = msg_off;
+    let Some(&first_msg_byte) = bytes.get(offset) else {
+        return Vec::new();
+    };
     if (first_msg_byte & 0x80) != 0 {
-        offset = offset.checked_add(1)?;
+        let Some(next) = offset.checked_add(1) else {
+            return Vec::new();
+        };
+        offset = next;
     }
-    offset = offset.checked_add(3)?;
-    let num_accounts = read_compact_u16(&bytes, &mut offset)?;
-    if num_accounts == 0 || offset.checked_add(32)? > bytes.len() {
-        return None;
+    let Some(after_hdr) = offset.checked_add(3) else {
+        return Vec::new();
+    };
+    offset = after_hdr;
+    let Some(num_accounts) = read_compact_u16(&bytes, &mut offset) else {
+        return Vec::new();
+    };
+    let count = num_accounts.min(64);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let Some(end) = offset.checked_add(32) else {
+            break;
+        };
+        if end > bytes.len() {
+            break;
+        }
+        out.push(bs58::encode(&bytes[offset..end]).into_string());
+        offset = end;
     }
-    Some(bs58::encode(&bytes[offset..offset + 32]).into_string())
+    out
+}
+
+#[allow(dead_code)]
+fn extract_tx_fee_payer_from_base64(tx_b64: &str) -> Option<String> {
+    extract_tx_static_accounts_from_base64(tx_b64).into_iter().next()
 }
 
 async fn assert_not_sanctioned(st: &AppState, wallets: &[&str]) -> Result<(), ApiError> {
@@ -920,18 +973,18 @@ async fn compliance_screen(
 
 const OFAC_SYNC_COOLDOWN_SECS: i64 = 300;
 
-async fn compliance_sync_ofac(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
+pub async fn sync_ofac_from_mirror(st: &AppState) -> Result<Value, ApiError> {
     let now = Utc::now().timestamp();
     if let Ok(states) = st.store.list_ofac_sync_state() {
         if let Some(prev) = states.iter().find(|s| s.source == OFAC_SOL_JSON_MIRROR) {
             if now.saturating_sub(prev.synced_at_unix) < OFAC_SYNC_COOLDOWN_SECS {
-                return Ok(Json(json!({
+                return Ok(json!({
                     "source": OFAC_SOL_JSON_MIRROR,
                     "newly_added": 0,
                     "total_addresses": prev.address_count,
                     "synced_at_unix": prev.synced_at_unix,
                     "cached": true
-                })));
+                }));
             }
         }
     }
@@ -957,12 +1010,16 @@ async fn compliance_sync_ofac(State(st): State<AppState>) -> Result<Json<Value>,
     let synced_at = Utc::now().timestamp();
     let _ = st.store.record_ofac_sync(OFAC_SOL_JSON_MIRROR, total, synced_at);
 
-    Ok(Json(json!({
+    Ok(json!({
         "source": OFAC_SOL_JSON_MIRROR,
         "newly_added": newly_added,
         "total_addresses": total,
         "synced_at_unix": synced_at
-    })))
+    }))
+}
+
+async fn compliance_sync_ofac(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(sync_ofac_from_mirror(&st).await?))
 }
 
 #[derive(Deserialize)]
@@ -1289,9 +1346,9 @@ async fn perps_execute(
     State(st): State<AppState>,
     Json(req): Json<ExecutePerpsTxRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    if let Some(fp) = extract_tx_fee_payer_from_base64(&req.serialized_tx_base64) {
-        assert_not_sanctioned(&st, &[&fp]).await?;
-    }
+    let accounts = extract_tx_static_accounts_from_base64(&req.serialized_tx_base64);
+    let refs: Vec<&str> = accounts.iter().map(String::as_str).collect();
+    assert_not_sanctioned(&st, &refs).await?;
     let resp = st
         .perps
         .execute_signed_tx(&req)
@@ -1920,9 +1977,9 @@ async fn predictions_execute(
     State(st): State<AppState>,
     Json(req): Json<PredExecBody>,
 ) -> Result<Json<Value>, ApiError> {
-    if let Some(fp) = extract_tx_fee_payer_from_base64(&req.exec.signed_transaction_base64) {
-        assert_not_sanctioned(&st, &[&fp]).await?;
-    }
+    let accounts = extract_tx_static_accounts_from_base64(&req.exec.signed_transaction_base64);
+    let refs: Vec<&str> = accounts.iter().map(String::as_str).collect();
+    assert_not_sanctioned(&st, &refs).await?;
     let venue = req
         .venue
         .as_deref()
@@ -2105,9 +2162,7 @@ async fn exec_send(State(st): State<AppState>, Json(b): Json<SignedTxBody>) -> R
     if let Some(auth) = b.authority.as_deref() {
         check.push(auth.to_string());
     }
-    if let Some(fp) = extract_tx_fee_payer_from_base64(&b.transaction) {
-        check.push(fp);
-    }
+    check.extend(extract_tx_static_accounts_from_base64(&b.transaction));
     let refs: Vec<&str> = check.iter().map(String::as_str).collect();
     assert_not_sanctioned(&st, &refs).await?;
     Ok(Json(st.exec.send(&b.transaction).await?))
@@ -2363,9 +2418,9 @@ async fn shield_gas_swap_execute(
             "Signed transaction and request_id are required.",
         ));
     }
-    if let Some(fp) = extract_tx_fee_payer_from_base64(signed_tx) {
-        assert_not_sanctioned(&st, &[&fp]).await?;
-    }
+    let accounts = extract_tx_static_accounts_from_base64(signed_tx);
+    let refs: Vec<&str> = accounts.iter().map(String::as_str).collect();
+    assert_not_sanctioned(&st, &refs).await?;
     let api_key = st.jupiter_api_key.as_deref().ok_or_else(|| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,

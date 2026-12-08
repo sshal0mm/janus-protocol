@@ -35,7 +35,11 @@ import {
   parsePublicSignalsToBytes,
   readPendingPrivacyNotes,
   addPendingPrivacyNote,
+  addPendingPrivacyNoteEncrypted,
   removePendingPrivacyNote,
+  readPendingPrivacyNotesEncrypted,
+  encryptedNoteStorageKey,
+  pendingNoteStorageKey,
   serializeProofAndExtData,
 } from '../app/composables/usePrivacyCashFlow';
 import { signBase64TxWithKeypair } from '../app/composables/useSolanaWallet';
@@ -385,5 +389,60 @@ describe('Janus Client-Side 2FA Privacy Engine', () => {
     expect(Buffer.from(data.slice(41, 73)).toString('hex')).toBe(rootHex);
     expect(data[73]).toBe(1);
     expect(view.getBigInt64(74, true)).toBe(1796700000n);
+  });
+
+  it('encrypts pending Privacy Cash notes in localStorage with XChaCha20-Poly1305 and scrubs legacy plaintext v2', async () => {
+    const store = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    };
+    const vk = crypto.getRandomValues(new Uint8Array(32));
+    const owner = 'JAnuSCo5fMT9qGeTrnbY5GNqVWB8w2FXddZdkr3rWxfa';
+    const legacyNote = {
+      ownerPubkey: owner,
+      amountMicro: '5000000',
+      blinding: 'legacy_secret_blinding_111',
+      index: 109800,
+      mintAddress: USDC_MINT_PK.toBase58(),
+      commitment: 'comm_legacy',
+      encryptedHex: 'aabbcc',
+      depositSignature: 'sigLegacySecret',
+      createdAtUnix: 1796500000,
+    };
+    addPendingPrivacyNote(legacyNote);
+    expect(store.has(pendingNoteStorageKey(owner))).toBe(true);
+
+    const newNote = {
+      ...legacyNote,
+      commitment: 'comm_new',
+      blinding: 'new_secret_blinding_222',
+      encryptedHex: 'ddeeff',
+      depositSignature: 'sigNewSecret',
+      index: 109802,
+    };
+    await addPendingPrivacyNoteEncrypted(newNote, vk, 'root');
+
+    // Legacy plaintext v2 key must be scrubbed and v3 storage must contain zero plaintext secrets.
+    expect(store.has(pendingNoteStorageKey(owner))).toBe(false);
+    const rawV3 = store.get(encryptedNoteStorageKey(owner)) ?? '';
+    expect(rawV3).toContain(NOTES_BACKUP_SCHEMA);
+    expect(rawV3).not.toContain('legacy_secret_blinding_111');
+    expect(rawV3).not.toContain('new_secret_blinding_222');
+    expect(rawV3).not.toContain('comm_legacy');
+    expect(rawV3).not.toContain('sigNewSecret');
+    expect(rawV3).not.toContain(owner);
+
+    const loaded = await readPendingPrivacyNotesEncrypted(owner, vk, 'root');
+    expect(loaded).toHaveLength(2);
+    expect(loaded.map((n) => n.commitment).sort()).toEqual(['comm_legacy', 'comm_new']);
+    delete (globalThis as any).window;
   });
 });

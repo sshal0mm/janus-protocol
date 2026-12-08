@@ -2,16 +2,6 @@
 import JanusWordmark from './JanusWordmark.vue';
 import VenueLogo from './predictions/VenueLogo.vue';
 import PhoenixLogo from './perps/PhoenixLogo.vue';
-import { onBeforeUnmount, onMounted, ref } from 'vue';
-
-// One partner at a time: each slides down in from the top and replaces the last.
-const PARTNERS = ['world', 'phoenix'] as const;
-const idx = ref(0);
-let timer: ReturnType<typeof setInterval> | undefined;
-onMounted(() => {
-  timer = setInterval(() => (idx.value = (idx.value + 1) % PARTNERS.length), 2400);
-});
-onBeforeUnmount(() => clearInterval(timer));
 </script>
 
 <template>
@@ -19,14 +9,11 @@ onBeforeUnmount(() => clearInterval(timer));
     <div class="foot-inner">
       <div class="foot-brand">
         <NuxtLink to="/predictions" aria-label="Janus home"><JanusWordmark :height="34" /></NuxtLink>
-        <span class="powered">
+        <span class="powered" aria-label="Powered by Phoenix and World">
           Powered by
-          <span class="pw-slot" aria-label="World and Phoenix">
-            <Transition name="pw-drop">
-              <span v-if="PARTNERS[idx] === 'world'" key="world" class="pw"><VenueLogo venue="world" :size="18" /> World</span>
-              <span v-else key="phoenix" class="pw"><PhoenixLogo :height="13" /></span>
-            </Transition>
-          </span>
+          <span class="pw"><PhoenixLogo :height="13" /></span>
+          <span class="pw-sep" aria-hidden="true">·</span>
+          <span class="pw"><VenueLogo venue="world" :size="17" /> World</span>
         </span>
       </div>
       <nav class="foot-links" aria-label="Footer">
@@ -77,41 +64,9 @@ onBeforeUnmount(() => clearInterval(timer));
   font-size: 13px;
   color: var(--jn-text-subtle);
 }
-/* Fixed box the partners take turns in, so the footer never grows or jumps. */
-.pw-slot {
-  position: relative;
-  display: inline-block;
-  width: 108px;
-  height: 22px;
-  overflow: hidden;
-}
-.pw-slot .pw {
-  position: absolute;
-  left: 0;
-  top: 0;
-  height: 22px;
-}
-.pw-drop-enter-active,
-.pw-drop-leave-active {
-  transition: transform 420ms cubic-bezier(0.65, 0, 0.35, 1), opacity 420ms ease;
-}
-.pw-drop-enter-from {
-  transform: translateY(-100%);
-  opacity: 0;
-}
-.pw-drop-leave-to {
-  transform: translateY(100%);
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .pw-drop-enter-active,
-  .pw-drop-leave-active {
-    transition: opacity 200ms ease;
-  }
-  .pw-drop-enter-from,
-  .pw-drop-leave-to {
-    transform: none;
-  }
+.pw-sep {
+  color: var(--jn-text-subtle);
+  opacity: 0.6;
 }
 .pw {
   display: inline-flex;

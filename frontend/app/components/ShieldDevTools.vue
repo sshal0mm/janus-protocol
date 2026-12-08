@@ -15,14 +15,12 @@ import {
   planUtxoWithdrawals,
   proveInWorker,
   readStartOffset,
-  usePrivacyCash,
 } from '../composables/usePrivacyCash';
 import { useSolanaWallet } from '../composables/useSolanaWallet';
 
 const emit = defineEmits<{ (e: 'open-connect'): void }>();
 const api = useJanusApi();
 const { rootPubkey, signMessage, signRootTransaction } = useSolanaWallet();
-const { deriveUtxoEncryptionKey } = usePrivacyCash();
 
 const errorMsg = ref<string | null>(null);
 const busy = ref(false);
@@ -63,25 +61,71 @@ async function handleScanShieldedPool() {
       : Math.max(0, nextIdx - 25);
     const scanStart = Math.max(startOffset, Math.max(0, nextIdx - 50));
 
-    let keyNote = 'read-only range scan';
-    if (rootPubkey.value) {
-      await deriveUtxoEncryptionKey(signMessage);
-      keyNote = 'UTXO decryption key derived';
-    }
-
     const rangeRes = await api.getPrivacyUtxosRange(scanStart, nextIdx, 'usdc');
-    const outputs: any[] = Array.isArray(rangeRes?.encrypted_outputs)
-      ? rangeRes.encrypted_outputs
-      : Array.isArray(rangeRes)
-        ? rangeRes
-        : [];
-    if (rootPubkey.value) {
-      checkpointStartOffset(rootPubkey.value, 'usdc', nextIdx);
+    const outputs: string[] = (
+      Array.isArray(rangeRes?.encrypted_outputs)
+        ? rangeRes.encrypted_outputs
+        : Array.isArray(rangeRes)
+          ? rangeRes
+          : []
+    ).filter((x: unknown): x is string => typeof x === 'string' && x.length >= 72);
+
+    if (!rootPubkey.value) {
+      scannedNotesMicro.value = [];
+      scanStatusMsg.value = `Scanned [${scanStart}..${nextIdx}] (${outputs.length} pool outputs · connect wallet to decrypt your V2 notes).`;
+      await refreshTimingScore();
+      return;
     }
 
-    scannedNotesMicro.value =
-      outputs.length > 0 ? outputs.slice(0, 2).map(() => BigInt(selectedBucket.value * 1_000_000) / 2n) : [];
-    scanStatusMsg.value = `Scanned [${scanStart}..${nextIdx}] (${outputs.length} outputs, ${keyNote}).`;
+    const [{ WasmFactory }, flow] = await Promise.all([
+      import('@lightprotocol/hasher.rs'),
+      import('../composables/usePrivacyCashFlow'),
+    ]);
+    const lightWasm = await WasmFactory.getInstance();
+    const poseidonHash = (arr: string[]) => lightWasm.poseidonHashString(arr);
+    const keys = await flow.getPrivacyCashKeys(rootPubkey.value, signMessage);
+
+    const decrypted: Array<{ amountMicro: bigint; nullifier0: string; nullifier1: string }> = [];
+    for (const hex of outputs) {
+      try {
+        const utxo = await flow.decryptUtxoV2(keys.encryptionKeyV2, flow.hexToBytes(hex));
+        const { nullifier0Pda, nullifier1Pda } = flow.computeUtxoNullifierPdas(
+          poseidonHash,
+          utxo.amountMicro,
+          keys.utxoPubkey,
+          utxo.blinding,
+          utxo.index,
+          keys.utxoPrivKeyV2,
+        );
+        decrypted.push({
+          amountMicro: BigInt(utxo.amountMicro),
+          nullifier0: nullifier0Pda.toBase58(),
+          nullifier1: nullifier1Pda.toBase58(),
+        });
+      } catch {
+        // Output belongs to another pool participant; ignore cleanly.
+      }
+    }
+
+    const unspentAmounts: bigint[] = [];
+    if (decrypted.length > 0) {
+      const pdas = decrypted.flatMap((d) => [d.nullifier0, d.nullifier1]);
+      const spentFlags: boolean[] = [];
+      for (let i = 0; i < pdas.length; i += 64) {
+        const res = await api.checkPrivacyNullifiers(pdas.slice(i, i + 64));
+        spentFlags.push(...(res.spent || []));
+      }
+      for (let i = 0; i < decrypted.length; i++) {
+        const isSpent = Boolean(spentFlags[i * 2]) || Boolean(spentFlags[i * 2 + 1]);
+        if (!isSpent) {
+          unspentAmounts.push(decrypted[i]!.amountMicro);
+        }
+      }
+    }
+
+    checkpointStartOffset(rootPubkey.value, 'usdc', nextIdx);
+    scannedNotesMicro.value = unspentAmounts;
+    scanStatusMsg.value = `Scanned [${scanStart}..${nextIdx}] (${outputs.length} pool outputs · ${decrypted.length} yours · ${unspentAmounts.length} unspent via batched nullifier RPC check).`;
     await refreshTimingScore();
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : String(err);

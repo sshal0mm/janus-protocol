@@ -50,6 +50,7 @@ const copied = ref(false);
 const telemetry = ref<any>(null);
 const phoenixCrossUsd = ref(0);
 const demoPoolNotes = ref<PendingPrivacyNote[]>([]);
+const demoShieldExitNotes = ref<PendingPrivacyNote[]>([]);
 const backupInput = ref<HTMLInputElement | null>(null);
 
 // In-app Privacy Cash Cash-In state
@@ -62,6 +63,7 @@ const pendingRootNotes = ref<PendingPrivacyNote[]>([]);
 const pendingShieldNotes = ref<PendingPrivacyNote[]>([]);
 
 const exitMode = ref<'direct' | 'privacy_cash'>('direct');
+const exitAutoDeliver = ref(false);
 const exitStage = ref<string | null>(null);
 const exitRecipient = ref('');
 const exitOk = ref(false);
@@ -251,15 +253,25 @@ watch(tab, () => {
 async function syncPendingNotes() {
   if (demoMode.value) {
     pendingRootNotes.value = demoPoolNotes.value;
-    pendingShieldNotes.value = [];
+    pendingShieldNotes.value = demoShieldExitNotes.value;
     return;
   }
   try {
     const mod = await import('../composables/usePrivacyCashFlow');
-    pendingRootNotes.value = rootPubkey.value ? mod.readPendingPrivacyNotes(rootPubkey.value) : [];
-    pendingShieldNotes.value = activeSession.value?.pubkey
-      ? mod.readPendingPrivacyNotes(activeSession.value.pubkey)
-      : [];
+    const vk = activeSession.value?.viewingKeyBytes;
+    if (vk) {
+      pendingRootNotes.value = rootPubkey.value
+        ? await mod.readPendingPrivacyNotesEncrypted(rootPubkey.value, vk, 'root')
+        : [];
+      pendingShieldNotes.value = activeSession.value?.pubkey
+        ? await mod.readPendingPrivacyNotesEncrypted(activeSession.value.pubkey, vk, 'shield')
+        : [];
+    } else {
+      pendingRootNotes.value = rootPubkey.value ? mod.readPendingPrivacyNotes(rootPubkey.value) : [];
+      pendingShieldNotes.value = activeSession.value?.pubkey
+        ? mod.readPendingPrivacyNotes(activeSession.value.pubkey)
+        : [];
+    }
   } catch {
     pendingRootNotes.value = [];
     pendingShieldNotes.value = [];
@@ -322,10 +334,24 @@ async function handleImportBackupFile(ev: Event) {
     }
     const valid = imported.filter((n) => Boolean(n?.commitment && n?.encryptedHex && n?.ownerPubkey));
     if (demoMode.value) {
-      demoPoolNotes.value = [...valid, ...demoPoolNotes.value];
+      for (const n of valid) {
+        if (activeSession.value && n.ownerPubkey === activeSession.value.pubkey) {
+          demoShieldExitNotes.value = [n, ...demoShieldExitNotes.value];
+        } else {
+          demoPoolNotes.value = [n, ...demoPoolNotes.value];
+        }
+      }
     } else {
       const mod = await import('../composables/usePrivacyCashFlow');
-      for (const note of valid) mod.addPendingPrivacyNote(note);
+      const vk = activeSession.value?.viewingKeyBytes;
+      for (const note of valid) {
+        if (vk) {
+          const scope = activeSession.value && note.ownerPubkey === activeSession.value.pubkey ? 'shield' : 'root';
+          await mod.addPendingPrivacyNoteEncrypted(note, vk, scope);
+        } else {
+          mod.addPendingPrivacyNote(note);
+        }
+      }
     }
     await syncPendingNotes();
     toast.success('Backup Imported', `Loaded ${valid.length} pending Privacy Cash note(s).`);
@@ -459,6 +485,8 @@ async function fundShieldPrivately() {
       signMessage,
       signTransaction: signRootTransaction,
       api,
+      viewingKeyBytes: activeSession.value.viewingKeyBytes,
+      noteScope: 'root',
       onStage: (s) => (fundStage.value = s),
     });
     await syncPendingNotes();
@@ -478,6 +506,8 @@ async function fundShieldPrivately() {
       keys,
       recipientPubkey: activeSession.value.pubkey,
       api,
+      viewingKeyBytes: activeSession.value.viewingKeyBytes,
+      noteScope: 'root',
       onStage: (s) => (fundStage.value = s),
     });
     await syncPendingNotes();
@@ -526,6 +556,8 @@ async function deliverPendingNote(note: PendingPrivacyNote) {
       keys,
       recipientPubkey: activeSession.value.pubkey,
       api,
+      viewingKeyBytes: activeSession.value.viewingKeyBytes,
+      noteScope: 'root',
       onStage: (s) => (fundStage.value = s),
     });
     await syncPendingNotes();
@@ -555,6 +587,15 @@ async function deliverPendingShieldNote(note: PendingPrivacyNote) {
     errorMsg.value = 'Enter the destination Solana address above before completing the queued payout.';
     return;
   }
+  if (demoMode.value) {
+    await api.screenWallet(recipientStr);
+    const gross = Number(note.amountMicro) / 1_000_000;
+    const netUsdc = Math.max(0.1, Number((gross * 0.9965 - 0.38).toFixed(2)));
+    demoShieldExitNotes.value = demoShieldExitNotes.value.filter((n) => n.commitment !== note.commitment);
+    await syncPendingNotes();
+    toast.success(`Simulated Private Payout (+$${netUsdc.toFixed(2)} USDC)`, `Delivered to ${shortAddress(recipientStr, 5)} ($0 simulated).`);
+    return;
+  }
   withdrawing.value = true;
   try {
     await api.screenWallet(recipientStr);
@@ -568,6 +609,8 @@ async function deliverPendingShieldNote(note: PendingPrivacyNote) {
       keys,
       recipientPubkey: recipientStr,
       api,
+      viewingKeyBytes: activeSession.value.viewingKeyBytes,
+      noteScope: 'shield',
       onStage: (s) => (exitStage.value = s),
     });
     await syncPendingNotes();
@@ -592,7 +635,7 @@ async function executePrivateCashOut() {
   exitStage.value = null;
   if (!activeSession.value) return;
   const recipientStr = exitRecipient.value.trim();
-  if (!recipientStr) {
+  if (exitAutoDeliver.value && !recipientStr) {
     errorMsg.value = 'Enter a destination Solana address.';
     return;
   }
@@ -610,22 +653,62 @@ async function executePrivateCashOut() {
     return;
   }
   if (demoMode.value) {
-    await api.screenWallet(recipientStr);
-    const netUsdc = Math.max(0.1, Number((amt * 0.9965 - 0.38).toFixed(2)));
+    if (exitAutoDeliver.value) {
+      await api.screenWallet(recipientStr);
+      const netUsdc = Math.max(0.1, Number((amt * 0.9965 - 0.38).toFixed(2)));
+      adjustDemoBalances(-amt);
+      toast.success(`Simulated Private Exit (+$${netUsdc.toFixed(2)} USDC)`, `Simulated exit to ${shortAddress(recipientStr, 5)} ($0 real funds).`);
+      exitAmount.value = null;
+      return;
+    }
+    const note: PendingPrivacyNote = {
+      ownerPubkey: activeSession.value.pubkey,
+      amountMicro: String(Math.round(amt * 1_000_000)),
+      blinding: 'sim_exit_blinding',
+      index: (usdcSet.value ?? 109_800) + demoShieldExitNotes.value.length + 1,
+      mintAddress: USDC_MINT,
+      commitment: `sim_exit_${Date.now().toString(36)}`,
+      encryptedHex: '00',
+      depositSignature: `sim_pc_exit_${Date.now().toString(36)}`,
+      createdAtUnix: Math.floor(Date.now() / 1000),
+    };
     adjustDemoBalances(-amt);
-    toast.success(`Simulated Private Exit (+$${netUsdc.toFixed(2)} USDC)`, `Simulated exit to ${shortAddress(recipientStr, 5)} ($0 real funds).`);
+    demoShieldExitNotes.value = [note, ...demoShieldExitNotes.value];
+    await syncPendingNotes();
+    toast.success(`Simulated Exit Queued ($${amt.toFixed(2)} USDC)`, 'Held in pool for ΔN timing separation. Click Finish Private Payout when ready.');
     exitAmount.value = null;
     return;
   }
   withdrawing.value = true;
   try {
-    await api.screenWallet(recipientStr);
     const mod = await import('../composables/usePrivacyCashFlow');
+    if (!exitAutoDeliver.value) {
+      const { signature, indexingPending } = await mod.depositShieldToPrivacyCash({
+        amountUsdc: amt,
+        shieldKeypair: activeSession.value.keypair,
+        api,
+        viewingKeyBytes: activeSession.value.viewingKeyBytes,
+        onStage: (s) => (exitStage.value = s),
+      });
+      await syncPendingNotes();
+      toast.success(
+        `Queued $${amt.toFixed(2)} USDC Exit in Pool`,
+        indexingPending
+          ? 'Pool indexer is catching up. Wait a moment for ΔN volume, then click Finish Private Payout.'
+          : 'Wait for incoming pool deposits (ΔN), then enter a destination and click Finish Private Payout.',
+        signature,
+      );
+      exitAmount.value = null;
+      await refreshVaultBalances(api.getWalletBalances);
+      return;
+    }
+    await api.screenWallet(recipientStr);
     const res = await mod.privateCashOutFromShield({
       amountUsdc: amt,
       shieldKeypair: activeSession.value.keypair,
       recipientPubkey: recipientStr,
       api,
+      viewingKeyBytes: activeSession.value.viewingKeyBytes,
       onStage: (s) => (exitStage.value = s),
     });
     toast.success(
@@ -1118,6 +1201,18 @@ async function pullFromPhoenix() {
             <button type="button" class="on"><TokenIcon symbol="USDC" :size="15" /> USDC</button>
             <span class="avail-chip mono">Avail: ${{ maxExitAmount.toFixed(2) }}</span>
           </div>
+          <div class="fund-presets">
+            <button
+              v-for="amt in FUND_PRESETS"
+              :key="amt"
+              type="button"
+              :class="{ on: Number(exitAmount) === amt }"
+              @click="exitAmount = amt"
+            >
+              <span>${{ amt }}</span>
+              <small>Bucket</small>
+            </button>
+          </div>
           <div class="amt-row">
             <input
               v-model.number="exitAmount"
@@ -1129,15 +1224,19 @@ async function pullFromPhoenix() {
             />
             <button type="button" class="soft max-btn" @click="exitAmount = Math.floor((vaultBalances?.usdc ?? 0) * 100) / 100">Max</button>
           </div>
+          <label class="mode-toggle">
+            <input v-model="exitAutoDeliver" type="checkbox" />
+            <span>Auto-deliver immediately (faster, but back-to-back deposit/withdraw timing can aid heuristic correlation)</span>
+          </label>
           <p v-if="exitStage" class="ok"><MIcon name="hourglass_top" :size="15" /> {{ exitStage }}</p>
           <p class="fine">Relayer fee: 0.35% + ~$0.38 USDC · zero main-wallet signature required.</p>
           <button
             type="button"
             class="btn-primary cta"
-            :disabled="withdrawing || !exitAmount || exitAmount < 2.5 || !exitRecipient.trim()"
+            :disabled="withdrawing || !exitAmount || exitAmount < 2.5 || (exitAutoDeliver && !exitRecipient.trim())"
             @click="executePrivateCashOut"
           >
-            {{ withdrawing ? 'Exiting Privately…' : 'Private Exit via Pool' }}
+            {{ withdrawing ? 'Exiting Privately…' : exitAutoDeliver ? 'Private Exit via Pool' : 'Queue Exit in Pool' }}
           </button>
         </div>
         <p v-else class="fine">

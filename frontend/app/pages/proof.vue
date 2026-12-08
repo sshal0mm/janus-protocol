@@ -48,6 +48,8 @@ const sessionAudits = ref<Array<{ id: number; rootWallet: string; sessionWallet:
 const auditing = ref(false);
 const auditError = ref<string | null>(null);
 
+const vkVenue = ref<'phoenix_and_world' | 'phoenix_eternal' | 'world'>('phoenix_and_world');
+const vkExitRecipient = ref('');
 const vkJsonInput = ref('');
 const vkVerifyRes = ref<any>(null);
 const vkVerifyErr = ref<string | null>(null);
@@ -155,23 +157,28 @@ async function handleGenerateViewingEnvelope() {
     if (!rootHex) {
       throw new Error('Live Privacy Cash Merkle root is temporarily unavailable. Try again in a moment.');
     }
-    const [bal, phoenix] = await Promise.all([
+    const [bal, phoenix, sigRes] = await Promise.all([
       api.getWalletBalances(activeSession.value.pubkey),
       api.getPhoenixTrader(activeSession.value.pubkey).catch(() => null),
+      api.getWalletSignatures(activeSession.value.pubkey, 10).catch(() => ({ signatures: [] })),
     ]);
     const shieldUsdcMicro = Math.max(0, Math.round((Number(bal.usdc) || 0) * 1_000_000));
     const phoenixCrossMicro = Math.max(0, Math.round((Number(phoenix?.cross_collateral_usd) || 0) * 1_000_000));
+    const unrealizedPnlUsd = Array.isArray(phoenix?.positions)
+      ? phoenix.positions.reduce((acc, p) => acc + (Number(p?.unrealized_pnl_usd) || 0), 0)
+      : 0;
+    const recipient = vkExitRecipient.value.trim() || activeSession.value.pubkey;
     const envelope = await buildAndSignViewingEnvelope({
       vault: activeSession.value,
       rootWallet: rootPubkey.value || activeSession.value.pubkey,
-      exitRecipient: activeSession.value.pubkey,
-      venue: 'phoenix_eternal',
+      exitRecipient: recipient,
+      venue: vkVenue.value,
       depositedUsdcMicro: shieldUsdcMicro + phoenixCrossMicro,
-      realizedPnlUsdcMicro: 0,
+      realizedPnlUsdcMicro: Math.round(unrealizedPnlUsd * 1_000_000),
       feesPaidUsdcMicro: 0,
       netExitUsdcMicro: shieldUsdcMicro,
       associationSetRootHex: rootHex,
-      txSignatures: [],
+      txSignatures: Array.isArray(sigRes?.signatures) ? sigRes.signatures.slice(0, 10) : [],
     });
     vkJsonInput.value = JSON.stringify(envelope, null, 2);
     toast.success('Viewing Key Created', 'Encrypted client-side with XChaCha20-Poly1305.');
@@ -460,10 +467,26 @@ useHead({ title: 'Privacy Proof · Janus' });
           <div>
             <h2 class="card-title">Viewing Key</h2>
             <p class="text-muted desc">
-              Share a sealed, signed summary of your activity with an auditor without revealing your
-              wallet. Encrypted on this device (XChaCha20-Poly1305) and signed by your Shield (Ed25519).
+              Share a sealed, signed snapshot of your active Shield balances, open Phoenix PnL, and
+              recent on-chain signatures with an auditor without revealing your wallet. Encrypted on this
+              device (XChaCha20-Poly1305) and signed by your Shield (Ed25519).
             </p>
           </div>
+        </div>
+
+        <div class="vk-meta-grid">
+          <label class="jn-field">
+            <span>Venue Scope</span>
+            <select v-model="vkVenue">
+              <option value="phoenix_and_world">Phoenix + World</option>
+              <option value="phoenix_eternal">Phoenix Eternal</option>
+              <option value="world">World Prediction</option>
+            </select>
+          </label>
+          <label class="jn-field">
+            <span>Exit Recipient (optional)</span>
+            <input v-model="vkExitRecipient" type="text" class="mono" placeholder="Defaults to active Shield" />
+          </label>
         </div>
 
         <div class="vk-toolbar">
@@ -886,6 +909,11 @@ useHead({ title: 'Privacy Proof · Janus' });
   grid-template-columns: 1fr 1fr;
   gap: 16px;
   align-items: start;
+}
+.vk-meta-grid {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 10px;
 }
 .vk-toolbar,
 .vk-actions {

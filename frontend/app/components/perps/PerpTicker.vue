@@ -301,8 +301,8 @@ const duration = computed(() => `${Math.max(30, items.value.length * 3.5)}s`);
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0px, transparent 10px, #000 52px, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(90deg, transparent 0px, transparent 10px, #000 52px, #000 calc(100% - 40px), transparent);
   display: flex;
   align-items: center;
 }
@@ -310,7 +310,7 @@ const duration = computed(() => `${Math.max(30, items.value.length * 3.5)}s`);
   display: flex;
   width: max-content;
   height: 100%;
-  padding-left: 36px;
+  padding-left: 44px;
   animation: tick-scroll var(--dur) linear infinite;
 }
 .tick-track.still {

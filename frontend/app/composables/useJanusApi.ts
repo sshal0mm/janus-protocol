@@ -114,6 +114,11 @@ export function useJanusApi() {
         usdc: number;
       }>(`/api/wallet/balances?wallet=${encodeURIComponent(wallet)}`),
 
+    getWalletSignatures: (wallet: string, limit = 10) =>
+      apiFetch<{ wallet: string; signatures: string[] }>(
+        `/api/wallet/signatures?wallet=${encodeURIComponent(wallet)}&limit=${limit}`,
+      ),
+
     // Privacy Cash Engine proxy & Timing Shield
     getPrivacyTelemetry: () => apiFetch<any>('/api/privacy/telemetry'),
 

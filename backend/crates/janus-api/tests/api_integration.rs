@@ -503,6 +503,7 @@ async fn shield_gas_swap_validates_inputs_and_requires_jupiter_key() {
     assert_eq!(bad_nullifier.status(), StatusCode::BAD_REQUEST);
 
     let ok_nullifier = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -518,4 +519,42 @@ async fn shield_gas_swap_validates_inputs_and_requires_jupiter_key() {
     assert_eq!(ok_nullifier.status(), StatusCode::OK);
     let nf_json = read_body_json(ok_nullifier).await;
     assert_eq!(nf_json["spent"], json!([false]));
+
+    // POST /api/exec/send screens ALL static accounts (not just fee payer at index 0)
+    use base64::Engine;
+    let clean_bytes: [u8; 32] = bs58::decode("HpUxbWXcaA2EywakH7tzZYHXSMoAY5E9q7nnBrco2mPX")
+        .into_vec()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let ofac_bytes: [u8; 32] = bs58::decode(EMBEDDED_OFAC_SOL_ADDRESSES[0])
+        .into_vec()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut wire_tx = vec![1u8]; // 1 sig
+    wire_tx.extend_from_slice(&[0u8; 64]); // dummy sig
+    wire_tx.extend_from_slice(&[0x80, 1, 0, 0, 2]); // v0, header(1,0,0), 2 static accounts
+    wire_tx.extend_from_slice(&clean_bytes);
+    wire_tx.extend_from_slice(&ofac_bytes);
+
+    let exec_ofac_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/exec/send")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "transaction": base64::engine::general_purpose::STANDARD.encode(&wire_tx)
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(exec_ofac_resp.status(), StatusCode::FORBIDDEN);
+    let exec_ofac_json = read_body_json(exec_ofac_resp).await;
+    assert_eq!(exec_ofac_json["error"], "ofac_sanctioned");
 }

@@ -17,6 +17,7 @@ import {
   generateCsprngBlinding,
   proveInWorker,
 } from './usePrivacyCash';
+import { decryptNotesBackup, encryptNotesBackup } from './useSessionKey';
 
 export const PRIVACY_CASH_PROGRAM_ID = new PublicKey('9fhQBbumKEFuXtMBDw8AaQyAjCorLGJQiS3skWZdQyQD');
 export const PRIVACY_CASH_FEE_RECIPIENT = new PublicKey('97rSMQUukMDjA7PYErccyx7ZxbHvSDaeXp2ig5BwSrTf');
@@ -285,12 +286,30 @@ export function serializeProofAndExtData(
   );
 }
 
-function findNullifierPdas(n0: Uint8Array, n1: Uint8Array) {
+export function findNullifierPdas(n0: Uint8Array, n1: Uint8Array) {
   const [nullifier0] = PublicKey.findProgramAddressSync([enc.encode('nullifier0'), n0], PRIVACY_CASH_PROGRAM_ID);
   const [nullifier1] = PublicKey.findProgramAddressSync([enc.encode('nullifier1'), n1], PRIVACY_CASH_PROGRAM_ID);
   const [nullifier2] = PublicKey.findProgramAddressSync([enc.encode('nullifier0'), n1], PRIVACY_CASH_PROGRAM_ID);
   const [nullifier3] = PublicKey.findProgramAddressSync([enc.encode('nullifier1'), n0], PRIVACY_CASH_PROGRAM_ID);
   return { nullifier0, nullifier1, nullifier2, nullifier3 };
+}
+
+export function computeUtxoNullifierPdas(
+  poseidonHash: (arr: string[]) => string,
+  amountMicro: string,
+  utxoPubkey: string,
+  blinding: string,
+  index: number,
+  utxoPrivKeyV2: bigint,
+  mint: PublicKey = USDC_MINT_PK,
+): { commitment: string; nullifier0Pda: PublicKey; nullifier1Pda: PublicKey } {
+  const mintField = getMintAddressField(mint);
+  const commitment = utxoCommitment(poseidonHash, amountMicro, utxoPubkey, blinding, mintField);
+  const nStr = utxoNullifier(poseidonHash, commitment, index, utxoPrivKeyV2);
+  const nBytes = bigIntToBytesBE(BigInt(nStr), 32);
+  const [nullifier0Pda] = PublicKey.findProgramAddressSync([enc.encode('nullifier0'), nBytes], PRIVACY_CASH_PROGRAM_ID);
+  const [nullifier1Pda] = PublicKey.findProgramAddressSync([enc.encode('nullifier1'), nBytes], PRIVACY_CASH_PROGRAM_ID);
+  return { commitment, nullifier0Pda, nullifier1Pda };
 }
 
 function utxoCommitment(
@@ -365,6 +384,84 @@ export function savePendingPrivacyNote(note: PendingPrivacyNote | null, ownerPub
   }
 }
 
+export function encryptedNoteStorageKey(ownerPubkey: string): string {
+  return `janus:pc_pending_note:v3:${ownerPubkey}`;
+}
+
+async function writePendingPrivacyNotesEncrypted(
+  ownerPubkey: string,
+  notes: PendingPrivacyNote[],
+  viewingKeyBytes: Uint8Array,
+  scope: 'root' | 'shield',
+): Promise<void> {
+  if (typeof window === 'undefined' || !window.localStorage || !ownerPubkey) return;
+  try {
+    if (!notes.length) {
+      window.localStorage.removeItem(encryptedNoteStorageKey(ownerPubkey));
+    } else {
+      const env = await encryptNotesBackup(notes, viewingKeyBytes, scope);
+      window.localStorage.setItem(encryptedNoteStorageKey(ownerPubkey), JSON.stringify(env));
+    }
+    window.localStorage.removeItem(pendingNoteStorageKey(ownerPubkey));
+  } catch {
+    // Ignore storage quota issues.
+  }
+}
+
+export async function readPendingPrivacyNotesEncrypted(
+  ownerPubkey: string,
+  viewingKeyBytes: Uint8Array,
+  scope: 'root' | 'shield',
+): Promise<PendingPrivacyNote[]> {
+  if (typeof window === 'undefined' || !window.localStorage || !ownerPubkey) return [];
+  let notes: PendingPrivacyNote[] = [];
+  try {
+    const raw = window.localStorage.getItem(encryptedNoteStorageKey(ownerPubkey));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const dec = await decryptNotesBackup<PendingPrivacyNote>(parsed, viewingKeyBytes);
+      notes = dec.filter((n): n is PendingPrivacyNote => Boolean(n?.commitment && n?.encryptedHex));
+    }
+  } catch {
+    notes = [];
+  }
+  const legacy = readPendingPrivacyNotes(ownerPubkey);
+  if (legacy.length) {
+    const seen = new Set(notes.map((n) => n.commitment));
+    for (const n of legacy) {
+      if (!seen.has(n.commitment)) {
+        notes.push(n);
+        seen.add(n.commitment);
+      }
+    }
+    await writePendingPrivacyNotesEncrypted(ownerPubkey, notes, viewingKeyBytes, scope);
+  }
+  return notes;
+}
+
+export async function addPendingPrivacyNoteEncrypted(
+  note: PendingPrivacyNote,
+  viewingKeyBytes: Uint8Array,
+  scope: 'root' | 'shield',
+): Promise<void> {
+  const existing = (await readPendingPrivacyNotesEncrypted(note.ownerPubkey, viewingKeyBytes, scope)).filter(
+    (n) => n.commitment !== note.commitment,
+  );
+  await writePendingPrivacyNotesEncrypted(note.ownerPubkey, [note, ...existing], viewingKeyBytes, scope);
+}
+
+export async function removePendingPrivacyNoteEncrypted(
+  ownerPubkey: string,
+  commitment: string,
+  viewingKeyBytes: Uint8Array,
+  scope: 'root' | 'shield',
+): Promise<void> {
+  const remaining = (await readPendingPrivacyNotesEncrypted(ownerPubkey, viewingKeyBytes, scope)).filter(
+    (n) => n.commitment !== commitment,
+  );
+  await writePendingPrivacyNotesEncrypted(ownerPubkey, remaining, viewingKeyBytes, scope);
+}
+
 export interface PrivacyCashApiClient {
   getPrivacyTelemetry: () => Promise<any>;
   getPrivacyAlt: () => Promise<{ address: string; data_base64: string }>;
@@ -424,6 +521,8 @@ export async function depositUsdcToPrivacyCash(opts: {
   signMessage: (msg: Uint8Array) => Promise<Uint8Array>;
   signTransaction: (txBase64: string) => Promise<string>;
   api: PrivacyCashApiClient;
+  viewingKeyBytes?: Uint8Array;
+  noteScope?: 'root' | 'shield';
   onStage?: (stage: string) => void;
 }): Promise<{ note: PendingPrivacyNote; keys: PrivacyCashKeys; signature: string; indexingPending: boolean }> {
   const amountMicro = BigInt(Math.round(opts.amountUsdc * 1_000_000));
@@ -594,7 +693,11 @@ export async function depositUsdcToPrivacyCash(opts: {
     depositSignature: sig,
     createdAtUnix: Math.floor(Date.now() / 1000),
   };
-  addPendingPrivacyNote(note);
+  if (opts.viewingKeyBytes) {
+    await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
+  } else {
+    addPendingPrivacyNote(note);
+  }
 
   const indexed = await waitForIndexed(opts.api, encryptedHex, opts.onStage);
   if (indexed && opts.api.postPrivacyUtxosIndices) {
@@ -603,7 +706,11 @@ export async function depositUsdcToPrivacyCash(opts: {
       const liveIdx = idxRes?.indices?.[0];
       if (typeof liveIdx === 'number' && Number.isFinite(liveIdx) && liveIdx >= 0) {
         note.index = liveIdx;
-        addPendingPrivacyNote(note);
+        if (opts.viewingKeyBytes) {
+          await addPendingPrivacyNoteEncrypted(note, opts.viewingKeyBytes, opts.noteScope ?? 'root');
+        } else {
+          addPendingPrivacyNote(note);
+        }
       }
     } catch {
       // Index will still be re-resolved before withdrawal.
@@ -638,6 +745,8 @@ export async function withdrawNoteFromPrivacyCash(opts: {
   keys: PrivacyCashKeys;
   recipientPubkey: string;
   api: PrivacyCashApiClient;
+  viewingKeyBytes?: Uint8Array;
+  noteScope?: 'root' | 'shield';
   onStage?: (stage: string) => void;
 }): Promise<{ signature: string; netUsdc: number; feeUsdc: number }> {
   const { WasmFactory } = await import('@lightprotocol/hasher.rs');
@@ -774,6 +883,14 @@ export async function withdrawNoteFromPrivacyCash(opts: {
     feeRecipientTokenAccount: feeRecipientAta.toBase58(),
   });
 
+  if (opts.viewingKeyBytes) {
+    await removePendingPrivacyNoteEncrypted(
+      opts.note.ownerPubkey,
+      opts.note.commitment,
+      opts.viewingKeyBytes,
+      opts.noteScope ?? 'root',
+    );
+  }
   removePendingPrivacyNote(opts.note.ownerPubkey, opts.note.commitment);
   return {
     signature: String(relayRes?.signature || ''),
@@ -782,14 +899,14 @@ export async function withdrawNoteFromPrivacyCash(opts: {
   };
 }
 
-/** Exits USDC from the Shield keypair through Privacy Cash to any destination (zero wallet popup). */
-export async function privateCashOutFromShield(opts: {
+/** Deposits Shield USDC into the Privacy Cash pool (Hold in Pool for ΔN timing privacy). */
+export async function depositShieldToPrivacyCash(opts: {
   amountUsdc: number;
   shieldKeypair: Keypair;
-  recipientPubkey: string;
   api: PrivacyCashApiClient;
+  viewingKeyBytes?: Uint8Array;
   onStage?: (stage: string) => void;
-}): Promise<{ depositSig: string; withdrawSig: string; netUsdc: number; feeUsdc: number }> {
+}): Promise<{ note: PendingPrivacyNote; keys: PrivacyCashKeys; signature: string; indexingPending: boolean }> {
   const shieldPubkey = opts.shieldKeypair.publicKey.toBase58();
   const signWithShieldMsg = async (msg: Uint8Array) =>
     ed25519.sign(msg, opts.shieldKeypair.secretKey.slice(0, 32));
@@ -799,12 +916,32 @@ export async function privateCashOutFromShield(opts: {
     return bytesToB64(vtx.serialize());
   };
 
-  const { note, keys, signature: depositSig } = await depositUsdcToPrivacyCash({
+  return depositUsdcToPrivacyCash({
     amountUsdc: opts.amountUsdc,
     signerPubkey: shieldPubkey,
     signMessage: signWithShieldMsg,
     signTransaction: signWithShieldTx,
     api: opts.api,
+    viewingKeyBytes: opts.viewingKeyBytes,
+    noteScope: 'shield',
+    onStage: opts.onStage,
+  });
+}
+
+/** Exits USDC from the Shield keypair through Privacy Cash to any destination (zero wallet popup). */
+export async function privateCashOutFromShield(opts: {
+  amountUsdc: number;
+  shieldKeypair: Keypair;
+  recipientPubkey: string;
+  api: PrivacyCashApiClient;
+  viewingKeyBytes?: Uint8Array;
+  onStage?: (stage: string) => void;
+}): Promise<{ depositSig: string; withdrawSig: string; netUsdc: number; feeUsdc: number }> {
+  const { note, keys, signature: depositSig } = await depositShieldToPrivacyCash({
+    amountUsdc: opts.amountUsdc,
+    shieldKeypair: opts.shieldKeypair,
+    api: opts.api,
+    viewingKeyBytes: opts.viewingKeyBytes,
     onStage: opts.onStage,
   });
 
@@ -813,6 +950,8 @@ export async function privateCashOutFromShield(opts: {
     keys,
     recipientPubkey: opts.recipientPubkey,
     api: opts.api,
+    viewingKeyBytes: opts.viewingKeyBytes,
+    noteScope: 'shield',
     onStage: opts.onStage,
   });
 

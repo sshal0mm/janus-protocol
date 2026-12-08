@@ -58,9 +58,9 @@ flowchart LR
 ```
 
 1. **Derive a non-custodial Shield in memory.** One root wallet signature + a Session PIN runs `210,000`-round `PBKDF2-SHA256` and `HKDF-SHA256` inside browser WebCrypto, domain-bound to `janus.sshal0mm.dev`. Clear browser storage or switch machines, and the same signature + PIN recovers the exact Shield offline. Our server never receives a private key.
-2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Auto-deliver** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks and `XChaCha20-Poly1305` encrypted note export split cleanly between deposits and Shield exits). If your Shield holds `$USDC` and `0.000000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
-3. **Trade real venues behind an IP proxy.** `janus-api` derives Phoenix and Ember PDAs natively in Rust, serves `115` markets over gzip/WebSocket, caches `2s` Solana blockhashes, and proxies Phoenix and World traffic so upstream venues never observe your IP alongside your Shield. Unsigned V0 transactions return to your browser to compile and sign locally with zero wallet pop-ups.
-4. **Exit cleanly with forensic checks and encrypted audit trails.** Unwind perp margin back to Shield USDC (`Move to Shield`, `~0.19%` instant Ember unwrap fee), then sweep out either **Private via Privacy Cash** or **Fresh Address** (screened against US Treasury OFAC SDN with `HTTP 403`, blocked if returning to your root wallet, and guarded atomically on-chain). Export `XChaCha20-Poly1305` + `Ed25519` attested Viewing Keys anytime for tax or compliance verification.
+2. **Fund privately and beat the 0-SOL cold start.** On the **Add Funds** tab, Privacy Cash V2 (`2,474 ms` Chromium WebWorker Groth16) moves USDC into the pool with either **Auto-deliver** or **Hold in Pool** (backed by $\Delta N$ Timing Shield velocity checks, real V2 UTXO range decryption + batched `/api/privacy/nullifiers/check` RPC verification, `XChaCha20-Poly1305` encrypted `localStorage` pending notes, and encrypted JSON backup export). If your Shield holds `$USDC` and `0.000000 SOL`, **Get SOL Gas** executes a 1-click gasless `USDC -> SOL` swap via Jupiter Ultra v1 (`$0.25` min, `$0.75 -> +0.012008 SOL` verified on mainnet).
+3. **Trade real venues behind an IP proxy.** `janus-api` derives Ember wrap/unwrap and Phoenix deposit/withdraw PDAs natively in Rust, proxies Phoenix registration, isolated order/TP-SL builders, and World traffic so upstream venues never observe your IP alongside your Shield, serves `115` markets over gzip/WebSocket, and caches `2s` Solana blockhashes. Unsigned V0 transactions return to your browser to compile and sign locally with zero wallet pop-ups.
+4. **Exit cleanly with forensic checks and encrypted audit trails.** Unwind perp margin back to Shield USDC (`Move to Shield`, `~0.19%` instant Ember unwrap fee), then sweep out either **Private via Privacy Cash** (with standard denomination buckets + **Hold in Pool** $\Delta N$ timing separation or optional immediate auto-deliver) or **Fresh Address** (screened against US Treasury OFAC SDN with `HTTP 403` across all static transaction keys, blocked if returning to your root wallet, and guarded atomically on-chain). Export `XChaCha20-Poly1305` + `Ed25519` attested Viewing Keys (including real on-chain Shield signatures and open Phoenix PnL) anytime for compliance verification.
 
 ### Repository map
 
@@ -81,7 +81,7 @@ Software exit warnings alone can be defeated by a buggy UI or tampered transacti
 
 ## Live mainnet proof (`19 / 19` confirmed, Grade `A+`)
 
-Every core path ran end-to-end on Solana mainnet through `https://janus.sshal0mm.dev` between **Dec 6 and Dec 8, 2026** (`err: null` on all `19` transactions between Root `JAnuSCo5…Wxfa`, derived Shield `2yJpvy…qAu1`, Fresh Exit `HpUxbW…2mPX`, and Guard `JANUsAZb…JBwf`):
+All `19` mainnet transactions below confirmed with `err: null` between **Dec 6 and Dec 8, 2026** across Root `JAnuSCo5…Wxfa`, derived Shield `2yJpvy…qAu1`, Fresh Exit `HpUxbW…2mPX`, and Guard `JANUsAZb…JBwf` (the 6 Dec 6–7 Privacy Cash funding txs ran via the Privacy Cash SDK while all `Get SOL Gas`, Phoenix/Ember, World prediction, Shield exit, and `janus-guard` txs ran live through Janus; the Dec 8 in-app browser V2 USDC engine in [`usePrivacyCashFlow.ts`](frontend/app/composables/usePrivacyCashFlow.ts) is verified via Borsh/AES-GCM/Groth16 parity specs and `2,474 ms` Chromium WebWorker proving):
 
 | Milestone on Solana Mainnet | Amount / Measured Output | Slot | Solscan Proof |
 | :--- | :--- | :---: | :--- |
@@ -146,7 +146,7 @@ Full tx breakdown, compute-unit benchmarks, and fee schedules are documented in 
 | **Venue IP isolation via `janus-api`** | Phoenix and World APIs never receive user client IPs, while Solana RPC and Privacy Cash relayer requests still transit the `janus-api` host. |
 | **On-chain `janus-guard` exit enforcement** | Direct Shield SOL/USDC withdrawals in `SessionModal.vue` prepend `AssertExitUnlinkability` (`JANUsAZb…JBwf`) and `/proof` exposes `AnchorReceipt`. Because the Shield is a browser EOA keypair (not a PDA custody vault), `janus-guard` protects Janus-built transactions against buggy UIs or builder tampering rather than blocking a user who exports their Shield key and signs raw transfers outside Janus. |
 | **World-only predictions in production** | Live prediction markets run **World (`world.xyz`)** solely across Sports, Crypto, Economics, Weather, Finance, and Politics; the optional `JupiterPredictionAdapter` is disabled by default (`JUPITER_PREDICTION_ENABLED=true` re-enables it for non-US hosts). |
-| **Correlation & rapid test timing** | Rapid Dec 7 verification deposited `5.10 USDC` and withdrew `4.71 USDC` `64` slots (`~25s`) apart for test speed. Real traders should use **Hold in Pool** and $\Delta N$ Timing Shield across incoming pool volume. |
+| **Correlation & rapid test timing** | Rapid Dec 7 verification deposited `5.10 USDC` and withdrew `4.71 USDC` `64` slots (`~25s`) apart for test speed. Real traders should use **Hold in Pool** (default on both **Add Funds** and **Private via Privacy Cash** exits) with standard denomination buckets and $\Delta N$ Timing Shield across incoming pool volume. |
 
 ## Run it yourself
 
@@ -166,7 +166,7 @@ pnpm --dir frontend install && pnpm --dir frontend dev
 node scripts/mainnet_sim_e2e.mjs
 ```
 
-`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`35 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`15/15` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.57 kB` / `97.86 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
+`./scripts/verify_proof_pack.sh` verifies all layers locally: Rust workspace (`35 passed, 0 failed, 1 ignored`), Pinocchio `LiteSVM` (`7/7` tests at `848 CU` exit / `7,123 CU` PDA), Vitest (`16/16` specs), `nuxt typecheck` (`0` errors), production Nuxt build (`264.33 kB` / `97.74 kB` gzip entry chunk), and `9/9` HTTP refusal/live gates (OFAC SDN `403`, root self-exit `403`, disabled Jupiter route `404`, removed `/api/audit/history` `404`).
 
 ### Attributions
 
